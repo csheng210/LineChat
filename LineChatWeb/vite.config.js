@@ -20,6 +20,21 @@ export default defineConfig(({ mode }) => {
       // dev server 監聽位址由 .env 讀取(VITE_DEV_HOST / VITE_DEV_PORT), 未設則用 Vite 預設
       host: env.VITE_DEV_HOST || "127.0.0.1",
       port: Number(env.VITE_DEV_PORT) || 8200,
+      // 排除輸出媒體檔的檔案監聽: Windows 上 mp4/音訊常被佔用, chokidar watch 到會拋 EBUSY 讓 dev server 崩潰。
+      // 這些是生圖/生影片的輸出, 非原始碼, HMR 不需要監聽。
+      watch: {
+        ignored: [
+          '**/Resources/**',
+          '**/*.mp4',
+          '**/*.mov',
+          '**/*.webm',
+          '**/*.avi',
+          '**/*.mkv',
+          '**/*.mp3',
+          '**/*.wav',
+          '**/*.m4a',
+        ],
+      },
       // 用外部網域(非 localhost)存取 dev server 時需放行該 Host; 未設則沿用 Vite 預設(僅 localhost)。
       ...(allowedHosts ? { allowedHosts } : {}),
       proxy: {
