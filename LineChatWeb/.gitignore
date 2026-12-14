@@ -37,3 +37,6 @@ _s*.png
 _d*.png
 # 簽章 secret(不入庫, 讓 token 跨重啟有效)
 auth.secret
+
+# TLS 憑證(私鑰不入庫)
+certs/
