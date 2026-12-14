@@ -1,6 +1,7 @@
 import react from '@vitejs/plugin-react'
 import { authPlugin } from './auth-plugin.js'
 import { defineConfig, loadEnv } from 'vite'
+import fs from 'node:fs'
 
 // https://vite.dev/config/
 // proxy target 由 .env 讀取(VITE_API_TARGET / VITE_ACTIONS_TARGET / VITE_COMFY_TARGET), 未設則沿用預設本機端點。
@@ -13,6 +14,21 @@ export default defineConfig(({ mode }) => {
   // 外部網域存取: VITE_DEV_ALLOWED_HOSTS 逗號分隔(例: a.example.com,b.example.com); 設 true 允許全部(不建議)。
   const allowedHostsRaw = (env.VITE_DEV_ALLOWED_HOSTS || '').trim()
   const allowedHosts = allowedHostsRaw === 'true' ? true : allowedHostsRaw ? allowedHostsRaw.split(',').map((h) => h.trim()).filter(Boolean) : undefined
+
+  // HTTPS: VITE_DEV_HTTPS=true 且憑證檔存在時啟用 TLS(憑證路徑由 .env 讀取, 指到機器本地憑證目錄, 不入庫)。
+  const httpsEnabled = String(env.VITE_DEV_HTTPS || '').trim().toLowerCase() === 'true'
+  const httpsKeyPath = String(env.VITE_DEV_HTTPS_KEY || '').trim()
+  const httpsCertPath = String(env.VITE_DEV_HTTPS_CERT || '').trim()
+  let https
+  if (httpsEnabled && httpsKeyPath && httpsCertPath) {
+    try {
+      https = { key: fs.readFileSync(httpsKeyPath), cert: fs.readFileSync(httpsCertPath) }
+      const httpsCaPath = String(env.VITE_DEV_HTTPS_CA || '').trim()
+      if (httpsCaPath && fs.existsSync(httpsCaPath)) https.ca = fs.readFileSync(httpsCaPath)
+    } catch (e) {
+      console.warn('[vite] HTTPS 憑證讀取失敗, 改用 HTTP:', e.message)
+    }
+  }
 
   return {
     plugins: [react(), authPlugin()],
@@ -41,6 +57,7 @@ export default defineConfig(({ mode }) => {
       },
       // 用外部網域(非 localhost)存取 dev server 時需放行該 Host; 未設則沿用 Vite 預設(僅 localhost)。
       ...(allowedHosts ? { allowedHosts } : {}),
+      ...(https ? { https } : {}),
       proxy: {
         // 讀: /api/* -> 後端 LineChatAPI (Python, 讀 chat_history JSON)
         '/api': {
@@ -73,6 +90,7 @@ export default defineConfig(({ mode }) => {
       host: env.VITE_DEV_HOST || "127.0.0.1",
       port: Number(env.VITE_PREVIEW_PORT) || 8203,
       ...(allowedHosts ? { allowedHosts } : {}),
+      ...(https ? { https } : {}),
       proxy: {
         '/api': { target: apiTarget, changeOrigin: true },
         '/actions': { target: actionsTarget, changeOrigin: true, rewrite: (p) => p.replace(/^\/actions/, '') },
