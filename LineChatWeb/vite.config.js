@@ -2,6 +2,7 @@ import react from '@vitejs/plugin-react'
 import { authPlugin } from './auth-plugin.js'
 import { defineConfig, loadEnv } from 'vite'
 import fs from 'node:fs'
+import { X509Certificate } from 'node:crypto'
 
 // https://vite.dev/config/
 // proxy target 由 .env 讀取(VITE_API_TARGET / VITE_ACTIONS_TARGET / VITE_COMFY_TARGET), 未設則沿用預設本機端點。
@@ -25,6 +26,11 @@ export default defineConfig(({ mode }) => {
       https = { key: fs.readFileSync(httpsKeyPath), cert: fs.readFileSync(httpsCertPath) }
       const httpsCaPath = String(env.VITE_DEV_HTTPS_CA || '').trim()
       if (httpsCaPath && fs.existsSync(httpsCaPath)) https.ca = fs.readFileSync(httpsCaPath)
+      // 開機時檢查憑證效期; 剩 30 天以內警告, 避免過期憑證默默失效。
+      const x = new X509Certificate(https.cert)
+      const daysLeft = Math.floor((new Date(x.validTo).getTime() - Date.now()) / 86400000)
+      console.log(`[vite] HTTPS 憑證到期日: ${x.validTo} (剩 ${daysLeft} 天)`)
+      if (daysLeft < 30) console.warn('[vite] ⚠ HTTPS 憑證剩 ${daysLeft} 天到期, 請更新憑證!')
     } catch (e) {
       console.warn('[vite] HTTPS 憑證讀取失敗, 改用 HTTP:', e.message)
     }
