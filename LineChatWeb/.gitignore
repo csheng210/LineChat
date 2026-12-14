@@ -38,5 +38,6 @@ _d*.png
 # 簽章 secret(不入庫, 讓 token 跨重啟有效)
 auth.secret
 
-# TLS 憑證(私鑰不入庫)
-certs/
+# TLS 憑證(私鑰不入庫): 目錄結構入庫, 內容全部忽略
+certs/*
+!certs/.gitignore
