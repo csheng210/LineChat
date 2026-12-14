@@ -1,0 +1,6 @@
+#LangGraph工作流程
+1. 流程以'用戶輸入消息'開始
+2. 進入'識別意圖'節點,判斷消息類型
+3. 根據意圖將消息分派到四個不同的處理分支之一,answer_faq(常見問題),handle_order(訂單問題),handle_complaint(投訴)或transfer_to_human(轉人工)
+4. 所有分支最終都匯聚到同一個結束節點
+

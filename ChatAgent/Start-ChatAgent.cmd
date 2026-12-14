@@ -1,0 +1,6 @@
+@echo off
+rem ???????????????? ChatAgent\.venv?
+cd /d "%~dp0"
+call ".venv\Scripts\activate.bat"
+python customer_support_bot.py
+if errorlevel 1 pause
