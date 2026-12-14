@@ -36,11 +36,21 @@ def _deserialize(value):
         return value.decode("utf-8", "replace")
 
 
+def _to_bytes(x: object) -> bytes:
+    """key/value serializer: str -> UTF-8 bytes; bytes 直接通過; 其餘型別報錯。"""
+    if isinstance(x, bytes):
+        return x
+    if isinstance(x, str):
+        return x.encode("utf-8")
+    raise TypeError(f"kafka serializer 收到 {type(x).__name__}, 僅支援 str/bytes")
+
+
+
 def build_producer() -> KafkaProducer:
     return KafkaProducer(
         acks="all",
-        key_serializer=lambda k: k.encode("utf-8") if isinstance(k, str) else k,
-        value_serializer=lambda v: v.encode("utf-8") if isinstance(v, str) else v,
+        key_serializer=_to_bytes,
+        value_serializer=_to_bytes,
         **_common_kwargs(),
     )
 

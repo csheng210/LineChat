@@ -16,9 +16,11 @@ import sys
 import config
 import kafka_client
 from handlers import build_handlers
+from handlers.base import TopicHandler
 
 # 讓 print 即時輸出(導向日誌檔時也逐行 flush)
-sys.stdout.reconfigure(line_buffering=True)
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(line_buffering=True)  # type: ignore[reportAttributeAccessIssue]
 
 _running = True
 
@@ -27,7 +29,7 @@ def main() -> int:
     producer = kafka_client.build_producer()
     handlers = build_handlers(producer)
     # topic -> handler(同一 handler 可對應多個 topic -> 這些 topic 合併成同一批)
-    by_topic: dict[str, object] = {}
+    by_topic: dict[str, TopicHandler] = {}
     for h in handlers:
         for t in h.topics:
             by_topic[t] = h

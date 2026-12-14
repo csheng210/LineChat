@@ -7,48 +7,27 @@
   "executionEnvironments": [
     {
       "root": "ComfyAPI",
-      "venvPath": "ComfyAPI",
-      "venv": ".venv",
-      "extraPaths": [
-        ".",
-        "ComfyAPI/.venv/Lib/site-packages"
-      ]
+      "extraPaths": [".", "ComfyAPI/.venv/Lib/site-packages"]
     },
     {
       "root": "LineChatAPI",
-      "venvPath": "LineChatAPI",
-      "venv": ".venv",
-      "extraPaths": [
-        ".",
-        "LineChatAPI/.venv/Lib/site-packages"
-      ]
+      "extraPaths": [".", "LineChatAPI/.venv/Lib/site-packages"]
     },
     {
       "root": "LineChatActions",
-      "venvPath": "LineChatActions",
-      "venv": ".venv",
-      "extraPaths": [
-        ".",
-        "LineChatActions/.venv/Lib/site-packages"
-      ]
+      "extraPaths": [".", "LineChatActions/.venv/Lib/site-packages", "LineChatActions/src/py"]
     },
     {
       "root": "ChatAgent",
-      "venvPath": "ChatAgent",
-      "venv": ".venv",
-      "extraPaths": [
-        ".",
-        "ChatAgent/.venv/Lib/site-packages"
-      ]
+      "extraPaths": [".", "ChatAgent/.venv/Lib/site-packages"]
+    },
+    {
+      "root": "LineChatEventHandle",
+      "extraPaths": [".", "LineChatEventHandle", "LineChatEventHandle/.venv/Lib/site-packages", "LineChatActions/src/py"]
     },
     {
       "root": ".",
-      "venvPath": "ChatAgent",
-      "venv": ".venv",
-      "extraPaths": [
-        ".",
-        "ChatAgent/.venv/Lib/site-packages"
-      ]
+      "extraPaths": [".", "ChatAgent/.venv/Lib/site-packages"]
     }
   ]
 }

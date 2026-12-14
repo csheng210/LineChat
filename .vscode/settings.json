@@ -2,7 +2,10 @@
   "python.defaultInterpreterPath": "${workspaceFolder}/ComfyAPI/.venv/Scripts/python.exe",
   "python.terminal.activateEnvironment": true,
   "python.analysis.extraPaths": [
-    "ComfyAPI"
+    "ComfyAPI",
+    "LineChatEventHandle",
+    "LineChatEventHandle/.venv/Lib/site-packages",
+    "LineChatActions/src/py"
   ],
   "python.terminal.useEnvFile": true
 }
