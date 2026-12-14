@@ -125,6 +125,13 @@ export function authPlugin() {
         const hdr = req.headers['x-auth-token'] || (String(req.headers.authorization || '').startsWith('Bearer ') ? req.headers.authorization.slice(7) : '')
         const authedUser = parseToken(cookies[COOKIE], secret) || parseToken(hdr, secret)
 
+        // 敏感檔案不經 web 提供 (auth.json / auth.secret / 範例檔)
+        if (url === '/auth.json' || url === '/auth.secret' || url === '/auth.example.json') {
+          res.statusCode = 404
+          res.end('Not Found')
+          return
+        }
+
         // 登入
         if (url === '/auth/login' && req.method === 'POST') {
           const body = await readBody(req)

@@ -1,0 +1,47 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "ChatAgent: 目前開啟的檔案 (venv)",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${file}",
+      "python": "${workspaceFolder}/ChatAgent/.venv/Scripts/python.exe",
+      "console": "integratedTerminal",
+      "cwd": "${workspaceFolder}/ChatAgent",
+      "env": {
+        "PYTHONIOENCODING": "utf-8",
+        "PYDEVD_USE_SYS_MONITORING": "0"
+      },
+      "justMyCode": false
+    },
+    {
+      "name": "ChatAgent: Multi-domain supervisor",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${workspaceFolder}/ChatAgent/Multi-domain_intelligent_agent_supervisor.py",
+      "python": "${workspaceFolder}/ChatAgent/.venv/Scripts/python.exe",
+      "console": "integratedTerminal",
+      "cwd": "${workspaceFolder}/ChatAgent",
+      "env": {
+        "PYTHONIOENCODING": "utf-8",
+        "PYDEVD_USE_SYS_MONITORING": "0"
+      },
+      "justMyCode": false
+    },
+    {
+      "name": "ChatAgent: customer_support_bot (Gradio)",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${workspaceFolder}/ChatAgent/customer_support_bot.py",
+      "python": "${workspaceFolder}/ChatAgent/.venv/Scripts/python.exe",
+      "console": "integratedTerminal",
+      "cwd": "${workspaceFolder}/ChatAgent",
+      "env": {
+        "PYTHONIOENCODING": "utf-8",
+        "PYDEVD_USE_SYS_MONITORING": "0"
+      },
+      "justMyCode": false
+    }
+  ]
+}

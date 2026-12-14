@@ -3,5 +3,6 @@
   "python.terminal.activateEnvironment": true,
   "python.analysis.extraPaths": [
     "ComfyAPI"
-  ]
+  ],
+  "python.terminal.useEnvFile": true
 }
