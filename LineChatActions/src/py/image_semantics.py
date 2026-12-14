@@ -19,9 +19,15 @@ import sys
 import urllib.error
 import urllib.request
 
-DEFAULT_BASE_URL = os.environ.get("VLLM_BASE_URL", "http://llmhost8189/v1")
-DEFAULT_MODEL = os.environ.get("VLLM_MODEL", "swift-1.5-iq3_xxs")
-DEFAULT_API_KEY = os.environ.get("VLLM_API_KEY", "EMPTY")
+# 模型設定統一於 repo 根 llm_config.py(搬移端點只改該檔; 環境變數 VLLM_* 可暫時覆寫)
+_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+if _ROOT not in sys.path:
+    sys.path.insert(0, _ROOT)
+import llm_config  # noqa: E402
+
+DEFAULT_BASE_URL = os.environ.get("VLLM_BASE_URL") or llm_config.BASE_URL
+DEFAULT_MODEL = os.environ.get("VLLM_MODEL") or llm_config.MODEL
+DEFAULT_API_KEY = llm_config.API_KEY
 
 DEFAULT_PROMPT = (
     "請辨識這張圖片的語意內容，用一個單詞語表達就可以了"

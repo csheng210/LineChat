@@ -17,7 +17,8 @@ npx playwright install chromium
 ## 模型端點（驗證碼辨識）
 所有模型設定都放在 `.env`，程式統一從 `.env` 讀取（用 dotenv 載入）：
 `
-CAPTCHA_BASE_URL=http://svc.summer-blue.com:8189/v1
+# 統一於 repo 根 llm_config.mjs; 不設 CAPTCHA_BASE_URL 則用其預設
+# CAPTCHA_BASE_URL=http://192.168.1.103:8189/v1
 CAPTCHA_API_KEY=llamacpp
 CAPTCHA_MODEL=swift-1.5-iq3_xxs
 CAPTCHA_TIMEOUT_MS=60000

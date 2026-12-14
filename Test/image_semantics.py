@@ -45,9 +45,15 @@ def _setting(name):
     return _ENV_FILE.get(name) or os.environ.get(name) or ""
 
 
-DEFAULT_BASE_URL = _setting("VLLM_BASE_URL")
-DEFAULT_MODEL = _setting("VLLM_MODEL")
-DEFAULT_API_KEY = _setting("VLLM_API_KEY")
+# 模型設定統一於 repo 根 llm_config.py(搬移端點只改該檔; Test/.env 或環境變數 VLLM_* 可暫時覆寫)
+_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if _ROOT not in sys.path:
+    sys.path.insert(0, _ROOT)
+import llm_config  # noqa: E402
+
+DEFAULT_BASE_URL = _setting("VLLM_BASE_URL") or llm_config.BASE_URL
+DEFAULT_MODEL = _setting("VLLM_MODEL") or llm_config.MODEL
+DEFAULT_API_KEY = llm_config.API_KEY
 
 ENV_DIR = os.path.dirname(os.path.abspath(__file__))
 

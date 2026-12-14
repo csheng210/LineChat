@@ -229,9 +229,15 @@ def capture(win, out_path: Path) -> None:
 
 
 # --- vLLM 驗證: 讀截圖 -> 取我方最後訊息 -> 比對目標訊息, 確認是否真的送出 ---
-VLLM_BASE_URL = os.environ.get("VLLM_BASE_URL", "http://llmhost:8189/v1")
-VLLM_MODEL = os.environ.get("VLLM_MODEL", "swift-1.5-iq3_xxs")
-VLLM_API_KEY = os.environ.get("VLLM_API_KEY", "EMPTY")
+# 模型設定統一於 repo 根 llm_config.py(搬移端點只改該檔; 環境變數 VLLM_* 可暫時覆寫)
+_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+if _ROOT not in sys.path:
+    sys.path.insert(0, _ROOT)
+import llm_config  # noqa: E402
+
+VLLM_BASE_URL = os.environ.get("VLLM_BASE_URL") or llm_config.BASE_URL
+VLLM_MODEL = os.environ.get("VLLM_MODEL") or llm_config.MODEL
+VLLM_API_KEY = llm_config.API_KEY
 
 VERIFY_PROMPT = (
     "這是一張 Windows 版 LINE 桌面 App 的對話視窗截圖。"

@@ -35,9 +35,15 @@ from pathlib import Path
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 
-DEFAULT_BASE_URL = os.environ.get("VLLM_BASE_URL", "http://llmhost:8189/v1")
-DEFAULT_MODEL = os.environ.get("VLLM_MODEL", "swift-1.5-iq3_xxs")
-DEFAULT_API_KEY = os.environ.get("VLLM_API_KEY", "EMPTY")
+# 模型設定統一於 repo 根 llm_config.py(搬移端點只改該檔; 環境變數 VLLM_* 可暫時覆寫)
+_ROOT = str(Path(__file__).resolve().parents[3])
+if _ROOT not in sys.path:
+    sys.path.insert(0, _ROOT)
+import llm_config  # noqa: E402
+
+DEFAULT_BASE_URL = os.environ.get("VLLM_BASE_URL") or llm_config.BASE_URL
+DEFAULT_MODEL = os.environ.get("VLLM_MODEL") or llm_config.MODEL
+DEFAULT_API_KEY = llm_config.API_KEY
 def _detect_project_root():
     """由腳本位置上溯, 找到含 chat_history 目錄(或問題分類 md)的專案根,
     讓腳本放在 repo 根或 LineChatActions/src/py 都能獨立執行。"""

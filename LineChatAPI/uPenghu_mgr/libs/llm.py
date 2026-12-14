@@ -2,18 +2,25 @@
 
 order_agent / company_agent 共用這裡, 避免各自重複實作。模型沿用專案既有 vLLM
 端點 (OpenAI 相容), 可用環境變數覆寫:
-  VLLM_BASE_URL  預設 http://llmhost:8189/v1
-  VLLM_MODEL     預設 swift-1.5-iq3_xxs
-  VLLM_API_KEY   預設 EMPTY
+  模型端點/模型/金鑰統一於 repo 根 llm_config.py (BASE_URL/MODEL/API_KEY);
+  環境變數 VLLM_BASE_URL / VLLM_MODEL / VLLM_API_KEY 可暫時覆寫。
   VLLM_TIMEOUT   預設 120 (秒)
 """
 from __future__ import annotations
 
 import os
+import sys
+from pathlib import Path
 
-DEFAULT_BASE_URL = os.environ.get("VLLM_BASE_URL", "http://llmhost:8189/v1")
-DEFAULT_MODEL = os.environ.get("VLLM_MODEL", "swift-1.5-iq3_xxs")
-DEFAULT_API_KEY = os.environ.get("VLLM_API_KEY", "EMPTY")
+# 模型設定統一於 repo 根 llm_config.py(搬移端點只改該檔; 環境變數 VLLM_* 可暫時覆寫)
+_ROOT = str(Path(__file__).resolve().parents[3])
+if _ROOT not in sys.path:
+    sys.path.insert(0, _ROOT)
+import llm_config  # noqa: E402
+
+DEFAULT_BASE_URL = os.environ.get("VLLM_BASE_URL") or llm_config.BASE_URL
+DEFAULT_MODEL = os.environ.get("VLLM_MODEL") or llm_config.MODEL
+DEFAULT_API_KEY = llm_config.API_KEY
 
 
 def build_llm():

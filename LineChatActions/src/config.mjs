@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { bnbs } from './accounts.mjs';
+import { BASE_URL as LLM_BASE_URL } from '../../llm_config.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..', '..', '..'); // -> repo 根 LineWebFetch
@@ -80,8 +81,8 @@ export const CONFIG = {
   APP_PY_DIR: path.join(__dirname, 'py'),
   APP_PYTHON_BIN: process.env.ACTIONS_APP_PYTHON || path.join(__dirname, '..', '.venv', 'Scripts', 'python.exe'),
   APP_SEND_TIMEOUT_MS: int(process.env.ACTIONS_APP_SEND_TIMEOUT_MS, 120000),
-  // vLLM 語意辨識服務位置(獨立設定, 未來可能更動; 可用 env VLLM_BASE_URL 覆蓋)。
-  VLLM_BASE_URL: process.env.VLLM_BASE_URL || 'http://llmhost:8189/v1',
+  // vLLM 語意辨識服務位置: 統一於 repo 根 llm_config.mjs(搬移端點只改該檔; env VLLM_BASE_URL 可暫時覆寫)。
+  VLLM_BASE_URL: process.env.VLLM_BASE_URL || LLM_BASE_URL,
 
   // 同步: 預設處理全部帳號(依序), days 含未讀。
   SYNC_ACCOUNTS: (process.env.ACTIONS_SYNC_ACCOUNTS || '').split(',').map((s) => s.trim()).filter(Boolean)

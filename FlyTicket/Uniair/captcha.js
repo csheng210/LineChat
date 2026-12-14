@@ -2,9 +2,12 @@
 import "dotenv/config";
 import OpenAI from "openai";
 
-const BASE_URL = process.env.CAPTCHA_BASE_URL || "http://svc.summer-blue.com:18300/v1";
-const API_KEY = process.env.CAPTCHA_API_KEY || "not-needed";
-const MODEL = process.env.CAPTCHA_MODEL || "qwen-vl";
+// 模型設定統一於 repo 根 llm_config.mjs(搬移端點只改該檔; CAPTCHA_* 環境變數/.env 可暫時覆寫)
+import { BASE_URL as LLM_BASE_URL, MODEL as LLM_MODEL, API_KEY as LLM_API_KEY } from "../../llm_config.mjs";
+
+const BASE_URL = process.env.CAPTCHA_BASE_URL || LLM_BASE_URL;
+const API_KEY = process.env.CAPTCHA_API_KEY || LLM_API_KEY;
+const MODEL = process.env.CAPTCHA_MODEL || LLM_MODEL;
 const TIMEOUT_MS = parseInt(process.env.CAPTCHA_TIMEOUT_MS || "60000", 10);
 const RETRIES = parseInt(process.env.CAPTCHA_RETRIES || "3", 10);
 const MAX_TOKENS = parseInt(process.env.CAPTCHA_MAX_TOKENS || "1024", 10);

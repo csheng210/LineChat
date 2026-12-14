@@ -46,9 +46,15 @@ def load_dotenv(path):
 
 load_dotenv(Path(__file__).resolve().parent / ".env")
 
-DEFAULT_BASE_URL = os.environ.get("VTP_BASE_URL", "http://svc.summer-blue.com:8189/v1")
-DEFAULT_MODEL = os.environ.get("VTP_MODEL", "myModelName")
-DEFAULT_API_KEY = os.environ.get("VTP_API_KEY", "Empty")
+# 模型設定統一於 repo 根 llm_config.py(搬移端點只改該檔; 環境變數 VTP_* 可暫時覆寫)
+_ROOT = str(Path(__file__).resolve().parents[1])
+if _ROOT not in sys.path:
+    sys.path.insert(0, _ROOT)
+import llm_config  # noqa: E402
+
+DEFAULT_BASE_URL = os.environ.get("VTP_BASE_URL") or llm_config.BASE_URL
+DEFAULT_MODEL = os.environ.get("VTP_MODEL") or llm_config.MODEL
+DEFAULT_API_KEY = llm_config.API_KEY
 
 VIDEO_EXTS = {".mp4", ".mov", ".mkv", ".avi", ".webm", ".m4v", ".flv", ".wmv", ".mpg", ".mpeg"}
 
