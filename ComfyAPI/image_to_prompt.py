@@ -126,7 +126,7 @@ def load_image(image_path, max_side, jpeg_quality):
 
     scale = max_side / max(width, height)
     if scale < 1:
-        im = im.resize((max(1, int(width * scale)), max(1, int(height * scale))), Image.LANCZOS)
+        im = im.resize((max(1, int(width * scale)), max(1, int(height * scale))), Image.Resampling.LANCZOS)
 
     buf = io.BytesIO()
     im.save(buf, "JPEG", quality=jpeg_quality)

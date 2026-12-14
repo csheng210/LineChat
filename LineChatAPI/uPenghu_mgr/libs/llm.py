@@ -11,6 +11,7 @@ from __future__ import annotations
 import os
 import sys
 from pathlib import Path
+from langchain_openai import ChatOpenAI
 
 # 模型設定統一於 repo 根 llm_config.py(搬移端點只改該檔; 環境變數 VLLM_* 可暫時覆寫)
 _ROOT = str(Path(__file__).resolve().parents[3])
@@ -24,13 +25,12 @@ DEFAULT_API_KEY = llm_config.API_KEY
 
 
 def build_llm():
-    """建立連往 vLLM 的 ChatOpenAI (延遲 import, 未裝 langchain 時不影響匯入)."""
-    from langchain_openai import ChatOpenAI
-
+    """建立連往 vLLM 的 ChatOpenAI."""
+    from pydantic import SecretStr
 
     return ChatOpenAI(
         base_url=DEFAULT_BASE_URL,
-        api_key=DEFAULT_API_KEY,
+        api_key=SecretStr(DEFAULT_API_KEY),
         model=DEFAULT_MODEL,
         temperature=0.1,
         timeout=float(os.environ.get("VLLM_TIMEOUT", "120")),

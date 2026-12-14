@@ -125,7 +125,7 @@ def _force_utf8_stdout():
     # Windows console may not use UTF-8; avoid garbled Chinese output
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
-            stream.reconfigure(encoding="utf-8")
+            stream.reconfigure(encoding="utf-8")  # type: ignore[reportAttributeAccessIssue]
 
 
 def main():
