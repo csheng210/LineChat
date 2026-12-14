@@ -44,3 +44,35 @@ python -m venv .venv
 ```
 
 失敗時發 `ok:false` 並附 `error`。
+
+## 查看 Kafka 訊息(kafka_peek.py)
+
+`kafka_peek.py` 可快速查看某 topic 末尾的 N 則訊息(不需另外安裝 Kafka CLI), 用本專案
+venv 的 `kafka-python-ng` 連線 `.env` 的 `KAFKA_BROKERS`。
+
+```powershell
+cd LineChatEventHandle
+$env:PYTHONIOENCODING='utf-8'   # 讓主控台正確顯示中文
+.\.venv\Scripts\python.exe kafka_peek.py [topic] [n]
+```
+
+- `topic`: 省略時預設 `events-line-sync`(觸發同步的 topic); 常查的還有
+  `events-line-synced`(同步完成)、`events-line-message`、`events-line-reply-suggest`
+- `n`: 顯示末尾幾則, 預設 5
+
+範例(看最近 3 次觸發同步的訊息):
+
+```powershell
+.\.venv\Scripts\python.exe kafka_peek.py events-line-sync 3
+```
+
+輸出範例:
+
+```
+== events-line-sync: 共讀到 3 則, 顯示末尾 3 則 ==
+[events-line-sync p2@12] value={"days": 2, "includeUnread": true, "source": "LineChatWeb", ...}
+[events-line-sync p1@11] value={"days": 2, "source": "NightlySync", ...}
+```
+
+說明: 這些事件 topic 量不大, 腳本從 earliest 讀起(最多緩衝 2000 則)再印出末尾 n 則;
+topic 名稱也可用 `.env` 的 `KAFKA_TOPIC_SYNC` / `KAFKA_TOPIC_OUT` 等對照。
