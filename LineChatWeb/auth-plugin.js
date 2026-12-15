@@ -125,6 +125,19 @@ export function authPlugin() {
         const hdr = req.headers['x-auth-token'] || (String(req.headers.authorization || '').startsWith('Bearer ') ? req.headers.authorization.slice(7) : '')
         const authedUser = parseToken(cookies[COOKIE], secret) || parseToken(hdr, secret)
 
+        // 封鎖 vite glob-eval RCE exploit (2026-12-14 事件): /@id/__vite-browser-external: 的
+        // module id 若含 JS payload 特徵(import.meta.glob / toString:Function / Buffer.from() 一律拒絕。
+        // 正常 app 只請求裸名稱(如 __vite-browser-external:buffer), 不會帶 payload, 不誤傷。
+        if (url.includes('__vite-browser-external')) {
+          let decoded = url
+          try { decoded = decodeURIComponent(url) } catch { /* 保留原值 */ }
+          if (/import\.meta\.glob|toString\s*:\s*Function|Function\s*`|Buffer\.from\(/.test(decoded)) {
+            res.statusCode = 401
+            res.end('Not Found')
+            return
+          }
+        }
+
         // 敏感檔案不經 web 提供 (auth.json / auth.secret / 範例檔)
         if (url === '/auth.json' || url === '/auth.secret' || url === '/auth.example.json') {
           res.statusCode = 404

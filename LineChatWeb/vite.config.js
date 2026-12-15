@@ -1,5 +1,6 @@
 import react from '@vitejs/plugin-react'
 import { authPlugin } from './auth-plugin.js'
+import { reqLogPlugin } from './reqlog-plugin.mjs'
 import { defineConfig, loadEnv } from 'vite'
 import fs from 'node:fs'
 import { X509Certificate } from 'node:crypto'
@@ -37,7 +38,7 @@ export default defineConfig(({ mode }) => {
   }
 
   return {
-    plugins: [react(), authPlugin()],
+    plugins: [react(), authPlugin(), reqLogPlugin()],
     server: {
       // dev server 監聽位址由 .env 讀取(VITE_DEV_HOST / VITE_DEV_PORT), 未設則用 Vite 預設
       host: env.VITE_DEV_HOST || "127.0.0.1",
