@@ -1,7 +1,8 @@
-// Program.cs - LineChatWebNet Kestrel 主機: 靜態檔 + auth 門禁 + YARP 反向代理 + SPA fallback。
+﻿// Program.cs - LineChatWebNet Kestrel 主機: 靜態檔 + auth 門禁 + YARP 反向代理 + SPA fallback。
 //   管線順序(固定): 敏感檔404/門禁 -> 靜態檔 -> auth 端點 -> YARP -> SPA fallback。
 //   對齊 LineChatWeb 的 vite dev server 行為(port 8200 版), 供正式/手機存取。
 using System.Security.Cryptography.X509Certificates;
+using LineChatWebNet.Web;
 using LineChatWebNet.Web.Auth;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -73,6 +74,9 @@ var app = builder.Build();
 var userStore = app.Services.GetRequiredService<UserStore>();
 if (userStore.Users.Count == 0)
     Console.WriteLine("[auth] 找不到帳密(auth.json 缺失且未設 AUTH_USERS), 將無法登入。請依 auth.example.json 建立 auth.json。");
+
+// ---- 安全監控: 所有請求記到 web-reqlog.log(路徑可用 appsettings ReqLog:File 覆寫) ----
+app.UseMiddleware<RequestLogMiddleware>(cfg["ReqLog:File"] ?? "web-reqlog.log");
 
 app.UseStaticFiles();
 app.UseMiddleware<AuthGateMiddleware>();
