@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Yarp.ReverseProxy" Version="2.3.0" />
+  </ItemGroup>
+
+  <!-- ClientApp 是 React 原始碼(含 auth.json/secret 副本): 產物經 build.ps1 進 wwwroot, 不混入建置輸出 -->
+  <ItemGroup>
+    <Content Remove="ClientApp\**" />
+  </ItemGroup>
+
+</Project>

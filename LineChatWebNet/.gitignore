@@ -1,0 +1,26 @@
+# .NET 產物
+bin/
+obj/
+
+# ClientApp (React/vite) 產物與依賴
+ClientApp/node_modules/
+ClientApp/dist/
+
+# wwwroot 由 build.ps1 自 ClientApp/dist 產生, 不入庫
+src/LineChatWebNet.Web/wwwroot/*
+!src/LineChatWebNet.Web/wwwroot/.gitkeep
+
+# 環境設定/秘密 (與 LineChatWeb 同規則)
+.env
+.env.local
+!.env.example
+auth.json
+auth.secret
+certs/*
+!certs/.gitignore
+
+# 日誌
+*.log
+
+# 部署產物
+publish/

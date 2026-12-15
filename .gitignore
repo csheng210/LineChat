@@ -45,3 +45,10 @@ LineChatWeb/Resources/
 # ---- 執行期產物 (LangGraph checkpoint 狀態檔) ----
 *.sqlite
 analysis_checkpoints/
+
+# ---- 根目錄認證檔(敏感), 不入库 ----
+auth.json
+auth.secret
+
+# ---- 排程任務執行期產物 ----
+task_schedule/flight-sync-*.json
