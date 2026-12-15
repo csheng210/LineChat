@@ -168,7 +168,7 @@ function runScraper(airlineKey, route, start, end, pax, timeoutMs, opts = {}) {
     const args = [cfg.script, "--dep", route.dep, "--arr", route.arr, "--date", start.ymd, "--end-date", end.ymd, "--pax", String(pax)];
     if (cfg.headless) args.push("--headless");
     const started = Date.now();
-    const child = spawn("node", args, { cwd: cfg.cwd });
+    const child = spawn(process.execPath, args, { cwd: cfg.cwd });
     if (onChild) onChild(child, "add");
     let out = "", err = "", pending = "";
     const timer = setTimeout(() => { try { child.kill("SIGKILL"); } catch (e) {} }, timeoutMs);
