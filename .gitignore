@@ -52,3 +52,6 @@ auth.secret
 
 # ---- 排程任務執行期產物 ----
 task_schedule/flight-sync-*.json
+
+# ---- ExpediaSync Chrome profile junction (真實 User Data, 含 cookie/登入態) ----
+.chrome-real/
