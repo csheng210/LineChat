@@ -52,6 +52,8 @@ TOPIC_OUT = os.environ.get("KAFKA_TOPIC_OUT", "events-line-synced")
 TOPIC_MESSAGE_OUT = os.environ.get("KAFKA_TOPIC_MESSAGE_OUT", "events-line-message-recevied")
 # events-line-message-recevied 處理後, 建議回覆發布的 topic。
 TOPIC_REPLY_OUT = os.environ.get("KAFKA_TOPIC_REPLY_OUT", "events-line-reply-suggest")
+# ExpediaSync watcher 發布的 EPC 訂單事件 topic(new_booking / cancellation)。
+TOPIC_EPC_BOOKING = os.environ.get("KAFKA_TOPIC_EPC_BOOKING", "events-epc-booking")
 KAFKA_CONNECT_TIMEOUT_MS = _int("KAFKA_CONNECT_TIMEOUT_MS", 15000)
 KAFKA_REQUEST_TIMEOUT_MS = _int("KAFKA_REQUEST_TIMEOUT_MS", 30000)
 # mainloop 每輪 consumer.poll 的逾時(毫秒): 決定主迴圈空轉間隔與 flush_due 檢查頻率。

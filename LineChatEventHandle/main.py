@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import signal
 import sys
+from datetime import datetime
+from pathlib import Path
 
 import config
 import kafka_client
@@ -21,6 +23,55 @@ from handlers.base import TopicHandler
 # 讓 print 即時輸出(導向日誌檔時也逐行 flush)
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(line_buffering=True)  # type: ignore[reportAttributeAccessIssue]
+
+# ---- 留檔: stdout/stderr 同時寫入 logs/event_handle.log(檔內每行加時間戳, console 原樣) ----
+LOG_DIR = Path(__file__).resolve().parent / "logs"
+LOG_FILE = LOG_DIR / "event_handle.log"
+
+
+class _Tee:
+    """console 原樣輸出; 檔案每行加時間戳。"""
+
+    def __init__(self, console, path: Path) -> None:
+        self._c = console
+        self._f = open(path, "a", encoding="utf-8", buffering=1)
+        self._buf = ""
+
+    def write(self, s: str) -> int:
+        try:
+            self._c.write(s)
+        except Exception:
+            pass
+        self._buf += s
+        while "\n" in self._buf:
+            line, self._buf = self._buf.split("\n", 1)
+            ts = datetime.now().astimezone().isoformat(timespec="seconds")
+            self._f.write(f"[{ts}] {line}\n")
+        return len(s)
+
+    def flush(self) -> None:
+        for st in (self._c, self._f):
+            try:
+                st.flush()
+            except Exception:
+                pass
+
+    def close(self) -> None:
+        if self._buf:
+            ts = datetime.now().astimezone().isoformat(timespec="seconds")
+            self._f.write(f"[{ts}] {self._buf}\n")
+            self._buf = ""
+        try:
+            self._f.close()
+        except Exception:
+            pass
+
+
+LOG_DIR.mkdir(exist_ok=True)
+_tee_out = _Tee(sys.stdout, LOG_FILE)
+_tee_err = _Tee(sys.stderr, LOG_FILE)
+sys.stdout = _tee_out
+sys.stderr = _tee_err
 
 _running = True
 
@@ -70,6 +121,8 @@ def main() -> int:
     except Exception:
         pass
     print("[stop] 已結束。")
+    _tee_out.close()
+    _tee_err.close()
     return 0
 
 
