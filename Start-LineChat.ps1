@@ -283,9 +283,16 @@ if ($syncProc) {
   Write-Host "LineChatEventHandle 已在執行 (PID $($syncProc.ProcessId -join ', ')), 略過啟動。" -ForegroundColor Yellow
 } else {
   Write-Host "啟動 LineChatEventHandle (Kafka 觸發器)..." -ForegroundColor Cyan
+  # MGR_TOKEN: 目前 session 可能沒有 (例如從服務或舊 shell 啟動), 從使用者環境變數補上,
+  # 供 handlers/expedia_handler.py 呼叫 ExpediaSync 腳本 (mgr125 建單/釋房) 使用。
+  if (-not $env:MGR_TOKEN) {
+    $env:MGR_TOKEN = [Environment]::GetEnvironmentVariable('MGR_TOKEN', 'User')
+    if ($env:MGR_TOKEN) { Write-Host '  MGR_TOKEN 已從使用者環境變數載入。' -ForegroundColor DarkGray }
+    else { Write-Host '  警告: MGR_TOKEN 不存在, ExpediaSync 建單/釋房腳本會失敗。' -ForegroundColor Yellow }
+  }
   Start-Process powershell -WorkingDirectory $syncDir -ArgumentList @(
     '-NoExit', '-NoProfile', '-Command',
-    "`$host.UI.RawUI.WindowTitle='LineChatEventHandle'; & '$syncPy' main.py"
+    "`$host.UI.RawUI.WindowTitle='LineChatEventHandle'; `$env:MGR_TOKEN=[Environment]::GetEnvironmentVariable('MGR_TOKEN','User'); & '$syncPy' main.py"
   ) | Out-Null
   Write-Host "LineChatEventHandle 已啟動(訂閱 events-line-message, 完成發 events-line-synced)" -ForegroundColor Green
 

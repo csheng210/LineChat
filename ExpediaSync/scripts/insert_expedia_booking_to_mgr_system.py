@@ -6,7 +6,9 @@
   2) 「連續空房」判定: 每一夜的空房房型集合取交集 —
      必須有「同一間房 (PDID)」在預定期間每一夜都可訂, 才算有連續空房。
      (例: 三天兩夜, A 房只有 2/17 空、B 房只有 2/18 空 -> 交集為空 -> 超賣)
-  3) 有連續空房 -> mgr_insert_newbooking()   (目前只打印「串接到系統預定」)
+  3) 有連續空房 -> mgr_insert_newbooking() -> 整合呼叫 mgr_demand_insert 建同業需求單
+     (代表公司=民宿, 訂位姓名/連絡電話, 同業訂購 Expedia, 逐夜訂房含連續空房檢查;
+      --dry-run 只演練不建單)
      無連續空房 -> mgr_insert_overbooking()  (打印「系統已經沒有空房, 超賣, 需要人工處理」)
 
 範圍比對:
@@ -90,6 +92,11 @@ def _nights(checkin: str, checkout: str) -> list[str]:
 
 def _norm(s: str) -> str:
     return "".join((s or "").split()).lower()
+
+
+def _filter_date(rows: list[dict], date: str) -> list[dict]:
+    """fetch_free_rooms 一次回傳約 7 天資料; 只留指定日期 (Date 空的列保留, 供測試)。"""
+    return [r for r in rows if not str(r.get("Date") or "") or str(r["Date"])[:10] == date]
 
 
 def _scope_rows(rows: list[dict], ev: dict, room_match: int) -> list[dict]:
@@ -195,6 +202,7 @@ def check_availability(ev: dict, cpid: str, pdtypeid: int, room_match: int) -> d
     except mqr.AuthError as exc:
         raise SystemExit(f"錯誤: MGR_TOKEN 無效/過期: {exc}")
     print(f"  公司: cpid={cpid}")
+    scoped0 = _filter_date(scoped0, dates[0])
     nights_avail = [{"date": dates[0], "rows": len(scoped0), "available": _night_available(scoped0)}]
     for date in dates[1:]:
         try:
@@ -206,6 +214,7 @@ def check_availability(ev: dict, cpid: str, pdtypeid: int, room_match: int) -> d
         scoped = _scope_rows(rows, ev, room_match)
         nights_avail.append({"date": date, "rows": len(scoped), "available": _night_available(scoped)})
     result = consecutive_check(nights_avail)
+    result["cpid"] = cpid
     result["nights_detail"] = [
         {"date": n["date"], "rooms": n["rows"], "available": len(n["available"])} for n in nights_avail
     ]
@@ -220,14 +229,61 @@ def _fmt_common(common: dict, limit: int = 8) -> str:
     return head
 
 
-def mgr_insert_newbooking(ev: dict, av: dict) -> None:
-    """(預留) 接入系統訂單; 目前只打印。"""
-    print("串接到系統預定")
-    print(f"  確認號: {ev.get('confirmation_number', '?')} | 民宿: {ev.get('htid', '?')} {ev.get('property', '')}")
-    print(f"  客人: {ev.get('guest', '')} | {ev.get('checkin')} ~ {ev.get('checkout')} | 房型: {ev.get('room', '')}")
-    for n in av["nights_detail"]:
-        print(f"  - {n['date']}: 候選房型 {n['rooms']} 種, 當夜可訂 {n['available']} 種")
-    print(f"  連續空房 (每晚同一間皆可訂): {_fmt_common(av['common'])}")
+def _pick_pdid(common: dict) -> str:
+    """從連續空房交集選房型: 每晚最少可訂數最多者優先, 同量以 PDID 遞增取先。"""
+    def key(pid: str):
+        n = int(common[pid][1])
+        return (-n, int(pid) if str(pid).isdigit() else 0)
+    return sorted(common, key=key)[0]
+
+
+def mgr_insert_newbooking(ev: dict, av: dict, dry_run: bool = False) -> int:
+    """整合 mgr_demand_insert: 為 EPC 訂房建 mgr125 同業需求單 (含逐夜住房訂房)。
+
+    - cpid: 空房查詢結果 av["cpid"] 優先, 退回 HTID_CPIDS 的 htid 對照表。
+    - 房型: 從連續空房交集 av["common"] 挑每晚可訂數最多的一間 (_pick_pdid)。
+    - 訂位姓名: 事件 guest (缺時用 EPC{確認號}); 連絡電話: 事件 tel/phone,
+      缺時用 EPC{確認號} (server 要求電話欄非空, 實測任意非空文字可過)。
+    - 同業訂購: --source Expedia (寫入備註); 備註另帶 EPC 確認號。
+    回傳 mgr_demand_insert.main() 的 exit code (0=成功; 2=建單失敗已自動回收)。
+    """
+    import mgr_demand_insert as mdi
+    htid = str(ev.get("htid") or "").strip()
+    cpid = str(av.get("cpid") or HTID_CPIDS.get(htid) or "").strip()
+    if not cpid:
+        print(f"[錯誤] 無法決定 cpid (htid={htid or '?'} 不在對照表, 空房結果也無 cpid)。", file=sys.stderr)
+        return 2
+    conf = str(ev.get("confirmation_number") or "").strip()
+    checkin = str(ev.get("checkin") or "").strip()
+    checkout = str(ev.get("checkout") or "").strip()
+    common = av.get("common") or {}
+    if not common:
+        print("[錯誤] 無連續空房房型可選 (common 為空)。", file=sys.stderr)
+        return 2
+    nights = _nights(checkin, checkout) if checkin and checkout else []
+    if not nights:
+        print("[錯誤] 事件缺少或無效的 checkin/checkout。", file=sys.stderr)
+        return 2
+    pdid = _pick_pdid(common)
+    label, minavail = common[pdid]
+    name = str(ev.get("guest") or "").strip() or (f"EPC{conf}" if conf else "EPC客人")
+    tel = str(ev.get("tel") or ev.get("phone") or "").strip() or (f"EPC{conf}" if conf else "EPC0000000")
+    memo = f"EPC確認號 {conf}" if conf else "EPC"
+    argv = ["--cpid", cpid, "--date", nights[0], "--nights", str(len(nights)),
+            "--pdid", pdid, "--qty", "1", "--name", name, "--tel", tel,
+            "--source", "Expedia", "--memo", memo]
+    if dry_run:
+        argv.append("--dry-run")
+    print(f"  訂房房型: {label} (每晚最少可訂 {minavail}) | 連續空房候選: {_fmt_common(common)}")
+    rc = mdi.main(argv)
+    if rc == 0:
+        if dry_run:
+            print("串接到系統預定 (dry-run: 未實際建單)")
+        else:
+            print(f"串接到系統預定: {ev.get('property', '')} #{conf} | {name} | {checkin} ~ {checkout} | {label}")
+    else:
+        print(f"[警告] mgr_demand_insert 回傳 rc={rc} (建單失敗, 已在同一 session 自動回收)。", file=sys.stderr)
+    return rc
 
 
 def mgr_insert_overbooking(ev: dict, av: dict) -> None:
@@ -253,6 +309,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--pdtypeid", type=int, default=1, help="產品類別 (預設 1=住宿)")
     p.add_argument("--room-match", type=int, default=ROOM_MATCH_DEFAULT,
                    help="1=比對民宿/房型名稱(比不到退回全部); 0=不比對名稱 (預設 1)")
+    p.add_argument("--dry-run", action="store_true", help="有空房時只演練 mgr_demand_insert, 不實際建單")
     args = p.parse_args(argv)
 
     ev = load_event(args)
@@ -263,10 +320,9 @@ def main(argv: list[str] | None = None) -> int:
     av = check_availability(ev, args.cpid, args.pdtypeid, args.room_match)
     if av["all_available"]:
         print(f"[2/2] 有連續空房 ({len(av['common'])} 種房型每晚皆可訂):")
-        mgr_insert_newbooking(ev, av)
-    else:
-        print("[2/2] 無連續空房:")
-        mgr_insert_overbooking(ev, av)
+        return mgr_insert_newbooking(ev, av, dry_run=args.dry_run)
+    print("[2/2] 無連續空房:")
+    mgr_insert_overbooking(ev, av)
     return 0
 
 

@@ -213,18 +213,90 @@ class TestLoadEvent(unittest.TestCase):
 
 
 class TestOutput(unittest.TestCase):
-    def _capture(self, fn, ev, av):
+    def _capture(self, fn, ev, av, **kw):
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
-            fn(ev, av)
+            fn(ev, av, **kw)
         return buf.getvalue()
 
     def test_newbooking_prints_keyword(self):
-        av = {"nights_detail": [{"date": "2027-02-17", "rooms": 2, "available": 2}],
+        av = {"cpid": "2", "nights_detail": [{"date": "2027-02-17", "rooms": 2, "available": 2}],
               "common": {"51": ("藍海天晴 海鷗陽台二人房 (PDID=51)", 1)}}
-        out = self._capture(ins.mgr_insert_newbooking, EV, av)
+        with mock.patch("mgr_demand_insert.main", return_value=0) as m:
+            out = self._capture(ins.mgr_insert_newbooking, EV, av)
         self.assertIn("串接到系統預定", out)
         self.assertIn("2625677105", out)
+        argv = m.call_args[0][0]
+        self.assertEqual(argv[argv.index("--cpid") + 1], "2")
+        self.assertEqual(argv[argv.index("--pdid") + 1], "51")
+        self.assertEqual(argv[argv.index("--date") + 1], "2027-02-17")
+        self.assertEqual(argv[argv.index("--nights") + 1], "2")
+        self.assertEqual(argv[argv.index("--name") + 1], "建聖 陳")
+        self.assertIn("Expedia", argv)
+
+    def test_newbooking_cpid_fallback_htid_map(self):
+        """av 無 cpid 時退回 HTID_CPIDS 的 htid 對照表。"""
+        av = {"nights_detail": [], "common": {"53": ("藍海天晴 雲雀陽台二人房 (PDID=53)", 2)}}
+        with mock.patch("mgr_demand_insert.main", return_value=0) as m:
+            self._capture(ins.mgr_insert_newbooking, EV, av)
+        argv = m.call_args[0][0]
+        self.assertEqual(argv[argv.index("--cpid") + 1], "2")  # 21192239 -> 2
+
+    def test_newbooking_picks_best_room(self):
+        """多間候選時挑每晚可訂數最多者。"""
+        av = {"cpid": "2", "nights_detail": [],
+              "common": {"51": ("A", 1), "53": ("B", 3), "55": ("C", 3)}}
+        with mock.patch("mgr_demand_insert.main", return_value=0) as m:
+            self._capture(ins.mgr_insert_newbooking, EV, av)
+        argv = m.call_args[0][0]
+        self.assertEqual(argv[argv.index("--pdid") + 1], "53")  # 同量 3 以 PDID 遞增取先
+
+    def test_newbooking_tel_fallback(self):
+        """事件無電話時用 EPC{確認號} 補上 (server 要求非空)。"""
+        av = {"cpid": "2", "nights_detail": [], "common": {"51": ("A", 1)}}
+        with mock.patch("mgr_demand_insert.main", return_value=0) as m:
+            self._capture(ins.mgr_insert_newbooking, EV, av)
+        argv = m.call_args[0][0]
+        self.assertEqual(argv[argv.index("--tel") + 1], "EPC2625677105")
+
+    def test_newbooking_tel_from_event(self):
+        """事件有 tel 時直接用。"""
+        ev = dict(EV, tel="0922111333")
+        av = {"cpid": "2", "nights_detail": [], "common": {"51": ("A", 1)}}
+        with mock.patch("mgr_demand_insert.main", return_value=0) as m:
+            self._capture(ins.mgr_insert_newbooking, ev, av)
+        argv = m.call_args[0][0]
+        self.assertEqual(argv[argv.index("--tel") + 1], "0922111333")
+
+    def test_newbooking_dry_run_passthrough(self):
+        av = {"cpid": "2", "nights_detail": [], "common": {"51": ("A", 1)}}
+        with mock.patch("mgr_demand_insert.main", return_value=0) as m:
+            out = self._capture(ins.mgr_insert_newbooking, EV, av, dry_run=True)
+        argv = m.call_args[0][0]
+        self.assertIn("--dry-run", argv)
+        self.assertIn("dry-run", out)
+
+    def test_newbooking_no_cpid_returns_2(self):
+        ev = dict(EV, htid="99999999")  # 不在對照表
+        av = {"nights_detail": [], "common": {"51": ("A", 1)}}
+        buf = io.StringIO()
+        with mock.patch("sys.stderr", buf):
+            rc = ins.mgr_insert_newbooking(ev, av)
+        self.assertEqual(rc, 2)
+
+    def test_newbooking_empty_common_returns_2(self):
+        av = {"cpid": "2", "nights_detail": [], "common": {}}
+        buf = io.StringIO()
+        with mock.patch("sys.stderr", buf):
+            rc = ins.mgr_insert_newbooking(EV, av)
+        self.assertEqual(rc, 2)
+
+    def test_newbooking_failure_rc_propagates(self):
+        av = {"cpid": "2", "nights_detail": [], "common": {"51": ("A", 1)}}
+        buf = io.StringIO()
+        with mock.patch("mgr_demand_insert.main", return_value=2), mock.patch("sys.stderr", buf):
+            rc = ins.mgr_insert_newbooking(EV, av)
+        self.assertEqual(rc, 2)
 
     def test_overbooking_prints_keyword(self):
         av = {"nights_detail": [

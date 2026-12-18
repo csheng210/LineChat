@@ -1,19 +1,27 @@
 """handlers/expedia_handler.py - events-epc-booking 的處理程式。
 
 接收 ExpediaSync watcher (expedia_booking_watcher.py) 發布的 EPC 訂單事件:
-  - new_booking: 新訂單
-  - cancellation: 取消
-目前只做「打印紀錄」(印到 console/log), 不做後續動作;
-未來要接通知(Gmail/LINE)或入庫時, 在 _handle() 裡擴充即可。
+  - new_booking: 新訂單 -> 打印紀錄, 並自動呼叫 insert_expedia_booking_to_mgr_system.py
+    接入 mgr125 (查連續空房 -> 建同業需求單; 輸出以 [epc-insert] 前綴印出)。
+  - cancellation: 取消 -> 打印紀錄, 並自動呼叫 mgr_demand_delete_rooms.py
+    在 mgr125 釋出對應需求單的房間 (輸出以 [epc-delete] 前綴印出)。
 
 無合併窗口: 每則事件獨立處理(ingest 印出, flush 為 no-op)。
 """
 from __future__ import annotations
 
 import json
+import os
+import subprocess
 from datetime import datetime
 
 from handlers.base import TopicHandler
+
+# new_booking -> insert_expedia_booking_to_mgr_system.py (ExpediaSync 的 venv/腳本)
+_REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+INSERT_PY = os.path.join(_REPO_ROOT, "ExpediaSync", ".venv", "Scripts", "python.exe")
+INSERT_SCRIPT = os.path.join(_REPO_ROOT, "ExpediaSync", "scripts", "insert_expedia_booking_to_mgr_system.py")
+DELETE_SCRIPT = os.path.join(_REPO_ROOT, "ExpediaSync", "scripts", "mgr_demand_delete_rooms.py")
 
 
 def _decode(value):
@@ -61,3 +69,36 @@ class ExpediaHandler(TopicHandler):
             f"[epc-booking] {now} {kind} | {htid} {prop} | #{conf} {guest} | "
             f"{checkin}~{checkout} | {room}"
         )
+        if kind == "new_booking":
+            self._insert_to_mgr(ev)
+        elif kind == "cancellation":
+            self._delete_rooms_in_mgr(ev)
+
+    def _insert_to_mgr(self, ev: dict) -> None:
+        """new_booking -> 呼叫 insert_expedia_booking_to_mgr_system.py 建 mgr125 需求單。"""
+        self._run_script(INSERT_SCRIPT, ev, "[epc-insert]", "insert", 300)
+
+    def _delete_rooms_in_mgr(self, ev: dict) -> None:
+        """cancellation -> 呼叫 mgr_demand_delete_rooms.py 釋出需求單房間。"""
+        self._run_script(DELETE_SCRIPT, ev, "[epc-delete]", "delete", 120)
+
+    def _run_script(self, script: str, ev: dict, prefix: str, label: str, timeout: int) -> None:
+        if not (os.path.exists(INSERT_PY) and os.path.exists(script)):
+            print(f"{prefix} 找不到 {label} 腳本/venv, 跳過: {script}")
+            return
+        conf = ev.get("confirmation_number", "?")
+        print(f"{prefix} #{conf} 開始 {label} 處理 ...")
+        env = dict(os.environ, PYTHONIOENCODING="utf-8")
+        payload = json.dumps(ev, ensure_ascii=False)
+        try:
+            r = subprocess.run([INSERT_PY, script], input=payload.encode("utf-8"),
+                               capture_output=True, timeout=timeout, env=env,
+                               cwd=os.path.dirname(script))
+        except subprocess.TimeoutExpired:
+            print(f"{prefix} #{conf} {label} 腳本逾時 ({timeout}s)。")
+            return
+        for ln in (r.stdout or b"").decode("utf-8", "replace").splitlines():
+            print(f"{prefix} {ln}")
+        for ln in (r.stderr or b"").decode("utf-8", "replace").splitlines():
+            print(f"{prefix}:err {ln}")
+        print(f"{prefix} #{conf} 完成 rc={r.returncode}")

@@ -66,14 +66,18 @@ Session 容錯: 每次成功執行自動把最新 cookie 存回 `state/epc-cooki
 
 - 每一夜的可訂房型集合取交集 — 必須有「同一間房 (PDID)」每晚都可訂, 才算有連續空房
   (例: 三天兩夜, A 房只有 2/17 空、B 房只有 2/18 空 -> 交集空 -> 超賣)
-- 有連續空房 -> `mgr_insert_newbooking()` (目前只打印「串接到系統預定」)
+- 有連續空房 -> `mgr_insert_newbooking()` -> 整合呼叫 `mgr_demand_insert` 建同業需求單:
+  代表公司=民宿, 訂位姓名=事件 guest, 連絡電話=事件 tel/phone (缺時用 `EPC{確認號}`,
+  server 要求非空), 同業訂購=Expedia (備註 `[同業訂購] Expedia EPC確認號 xxx`);
+  房型自動挑連續空房交集內「每晚可訂數最多」的一間, 逐夜訂房。
+  `--dry-run` 只演練不建單; 建單失敗回 rc=2 (已在同一 session 自動回收)。
 - 無連續空房 -> `mgr_insert_overbooking()` (打印「系統已經沒有空房, 超賣, 需要人工處理」)
 
 ```powershell
 # 事件檔 / stdin / 字串 三種輸入皆可
 .venv\Scripts\python.exe scripts\insert_expedia_booking_to_mgr_system.py --event-file event.json
 type event.json | .venv\Scripts\python.exe scripts\insert_expedia_booking_to_mgr_system.py
-# --cpid 指定公司 (預設 auto); --room-match 0 關閉名稱比對
+# --cpid 指定公司 (預設 auto); --room-match 0 關閉名稱比對; --dry-run 只演練
 # cpid 解析: htid 對照表 (21192239->2 藍海天晴, 21192356->1 藍海風晴, 35574540->105 飛樂米,
 #  可用 env MGR_HTID_CPIDS JSON 覆蓋) 優先; 未知 htid 退回 property~CPName 名稱比對 (env MGR_CPIDS)
 ```
@@ -81,7 +85,7 @@ type event.json | .venv\Scripts\python.exe scripts\insert_expedia_booking_to_mgr
 範圍比對: 民宿 (property ~ CPName, 決定 cpid) 與房型 (room ~ PDName) 皆採雙向
 子字串比對, 比不到時退回上一層全部。`MGR_TOKEN` 需在環境變數 (User 層級) 或 `.env`。
 
-測試 (25  case, mock 空房查詢不打網路; 含 MGR_TOKEN 時多跑一組實際查詢):
+測試 (33 case, mock 空房查詢不打網路; 含 MGR_TOKEN 時多跑一組實際查詢):
 
 ```powershell
 .venv\Scripts\python.exe -m unittest discover -s tests -v   # 在 ExpediaSync 目錄
@@ -222,6 +226,83 @@ result = query_room_state("21192239", "2026-12-20", "2026-12-26")
 
 回傳結構: `{"htid", "start", "end", "queried_at", "rooms": [{"roomTypeId", "roomName", "days": {date: {open, sellState, inventoryAvailable, sellRate}}}]}`
 
+### `mgr_demand_insert.py` - mgr125 同業需求單建單 (含住房訂房)
+
+重現 /mgr/freeroom 頁面「同業需求單」的新增流程: 建單 -> 基本資料 (代表公司/人數/備註)
+-> 聯絡人 (訂位姓名/電話) -> 住房訂房 (逐夜選房, 檢查連續空房)。
+
+用法:
+
+```powershell
+# 藍海天晴, 2027-02-17 起 2 夜, 房型 PDID=53, 訂位姓名+電話
+.venv\Scripts\python.exe scripts\mgr_demand_insert.py --property 藍海天晴 `
+  --date 2027-02-17 --nights 2 --pdid 53 --qty 1 `
+  --name 王小明 --tel 0912345678
+
+# 逐夜指定不同房型
+.venv\Scripts\python.exe scripts\mgr_demand_insert.py --cpid 2 `
+  --rooms 2027-02-17:53 2027-02-18:55:2 --name 王小明 --tel 0912345678
+```
+
+- 民宿對應 cpid: 0=遊澎湖, 1=藍海風晴, 2=藍海天晴, 105=飛樂米 (亦可 `--property` 名稱)。
+- 「同業訂購」欄位 = 訂房 pds 的 `OuterBuy` 編號 (來自 /demand/mainproductnew 的
+  select[name=outerbuy]): Expedia=102, Booking=100, Agoda=101, 阿里巴巴=103。
+  脚本依 `--source` 名稱自動查號 (OUTERBUY_BY_NAME), 也可 `--outerbuy` 直接指定;
+  備註另寫 `[同業訂購] Expedia EPC確認號 xxx`。
+- 逐夜連續空房檢查: 同一 PDID 每晚可訂數 >= 需求的間數, 否則中斷並自動刪單 (itemdelete)。
+- 端點流程: `GET /demand/itemcreate?cpid=` -> `GET /demand/item/{dmid}` 取防偽權杖 ->
+  `POST /demand/basicupdate` -> `POST /demand/contactupdate` -> `POST /demand/roombookingsub`。
+
+注意 (實測文件):
+
+- **同一 session 限制**: Cookie 驗證下, 只有建單那個 session 能後續管理 (更新/訂房/刪除)
+  此需求單; 跨 session 會被拒「你不是需求單的管理者」。所以整條鏈必须用同一個
+  `requests.Session` 一次完成。
+- `itemcreate` 帶 Cookie 時回 401 但需求單**已建立**, 以轉址後的最終 URL 解析 DMID。
+- 房曆資料來自 `/mgr/freeproductquery` (同 `mgr_query_room_state.py`), 一次回傳約 7 天,
+  脚本會照 `Date` 逐日過濾。
+
+## EPC 取消訂單處理 (cancel_expedia_booking_to_mgr_system.py)
+
+輸入一則 `events-epc-booking` 的 `cancellation` 事件 JSON, 逐夜查 mgr125 空房,
+以「房型當夜被佔用數 = PdCount - NowPdCount」判定取消的日期與房間狀態:
+
+- 預定期間仍有房型被佔用 -> `mgr_cancel_booking_in_mgr_system()`
+  (目前只打印「串接到系統取消處理」)
+- 預定期間候選房型全部是空房 -> `mgr_cancel_already_free_in_mgr_system()`
+  (目前只打印「在系統中,房間已經釋出」)
+
+```powershell
+.venv\Scripts\python.exe scripts\cancel_expedia_booking_to_mgr_system.py --event-file event.json
+type event.json | .venv\Scripts\python.exe scripts\cancel_expedia_booking_to_mgr_system.py
+# --cpid 指定公司 (預設 auto); --room-match 0 關閉名稱比對
+```
+
+範圍比對與 cpid 解析同 insert 版 (共用 helper)。注意 `fetch_free_rooms` 一次回傳
+約 7 天資料, 兩個腳本都會照 `Date` 逐夜過濾。
+
+## 取消訂單 -> 需求單房間釋出 (mgr_demand_delete_rooms.py)
+
+輸入一則 `events-epc-booking` 的 `cancellation` 事件 JSON, 直接在 mgr125 系統
+把對應需求單的房間釋出:
+
+1. `/demand/listkeyword?keyword=EPC{確認號}` 搜尋需求單 (EPC 確認號寫入電話欄 `EPC{conf}`,
+   故可用電話關鍵字搜尋; 確認號已驗證在 Expedia 端唯一)
+2. 命中多張 -> 中止 (exit 3); 查無 -> exit 4
+3. 進入需求單住宿列, 選出入住夜 (checkin ~ checkout-1) 且民宿相符的房間列
+4. 先在需求單備註追加 `[取消處理] 房間已釋出 (EPC#xxx)` 明細 (備註寫入失敗則中止)
+5. 逐列 `POST /demand/MainProductBookingDelete {bkid, token}` 釋出房間
+6. 重新載入驗證目標列已移除、保留列完好
+
+```powershell
+.venv\Scripts\python.exe scripts\mgr_demand_delete_rooms.py --event-file event.json
+# --event '{json}' / stdin 亦可; --dry-run 只演練不移動
+# exit code: 0 完成或無目標列; 2 部分刪除失敗; 3 多張命中中止; 4 查無/不符
+```
+
+注意: 刪除跨 session 的需求單 (`/demand/itemdelete`) 不可靠, 本腳本只刪房間列、
+需求單本身**保留不刪** (故意: 單內備註即訂單從建單到取消的完整軌跡, 供追溯)。
+
 ## 檔案
 
 - `epc_common.py` - 共用 session/登入/API helper
@@ -230,5 +311,9 @@ result = query_room_state("21192239", "2026-12-20", "2026-12-26")
 - `expedia_query_booking.py` - 預訂查詢 (一家或全部民宿; GraphQL reservationSearchV2; --date-type 決定類型)
 - `expedia_booking_watcher.py` - 預訂輪詢 watcher: 排程 diff -> Kafka 事件 (new_booking / cancellation; 運維事件 -> events-epc-watch-status)
 - `mgr_query_room_state.py` - mgr125 空房查詢 (u-penghu 管理站, 與 EPC 獨立)
+- `mgr_demand_insert.py` - mgr125 同業需求單建單 + 住房訂房 (同業訂購: Expedia)
+- `insert_expedia_booking_to_mgr_system.py` - EPC 新訂單 -> 連續空房判定 -> 建需求單 (整合 mgr_demand_insert)
+- `cancel_expedia_booking_to_mgr_system.py` - EPC 取消訂單 -> 佔用判定 -> 取消處理/已釋出
+- `mgr_demand_delete_rooms.py` - EPC 取消訂單 -> 關鍵字搜需求單 -> 備註記錄 -> 逐夜刪除房間列
 - `expedia_multi_set_room_avail.py` - 大量更新供應情況 (開關房 + 庫存數量)
 - `expedia_multi_set_room_price.py` - 大量更新房價和限制 (指定星期幾設定房價)
