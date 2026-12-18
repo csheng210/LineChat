@@ -25,6 +25,40 @@ EPC (Expedia Partner Central) 登入與房態查詢, 供未來包成 Web API 前
 
 可用 `expedia_login.py --list-properties` 隨時重新確認。
 
+## 預訂輪詢 watcher (Kafka)
+
+`expedia_booking_watcher.py` 每 15 分鐘輪詢各家民宿預訂 (EPC GraphQL), 與
+`state/booking-watch-state.json` diff 後發 Kafka 事件:
+
+- `events-epc-booking`: `new_booking` / `cancellation` (key=htid)
+- `events-epc-watch-status`: `session_expired` / `watch_error` (運維事件)
+
+設定在 `ExpediaSync/.env`: `KAFKA_BROKERS` / `KAFKA_TOPIC_EPC_BOOKING` /
+`KAFKA_TOPIC_EPC_WATCH_STATUS` / `EPC_WATCH_HTIDS` (空=全部) / `EPC_WATCH_WINDOW_DAYS`。
+
+手動執行:
+
+```powershell
+.venv\Scripts\python.exe scripts\expedia_booking_watcher.py --once --dry-run   # 只印事件
+.venv\Scripts\python.exe scripts\expedia_booking_watcher.py --once             # 實跑
+.venv\Scripts\python.exe scripts\expedia_booking_watcher.py --loop --interval 900  # 常駐備選
+```
+
+排程: Windows 工作排程器任務 `EPCBookingWatcher` (pythonw, 每 15 分鐘, log 在
+`logs/epc-watch.log`)。改頻率:
+
+```powershell
+$t = (Get-ScheduledTask -TaskName "EPCBookingWatcher").Triggers[0]
+$t.Repetition = (New-TimeSpan -Minutes 10)          # 改成 10 分鐘
+Set-ScheduledTask -TaskName "EPCBookingWatcher" -Trigger $t
+```
+
+或工作排程器 UI: 任務庫 -> EPCBookingWatcher -> 觸動程序 -> 內容 -> 進階設定 -> 重複任務間隔。
+
+Session 容錯: 每次成功執行自動把最新 cookie 存回 `state/epc-cookies.json` (续命);
+快照失效時 `ensure_login` 自動注入恢復; 真的需要 MFA 才發 `session_expired` 事件,
+人工到常駐 Chrome 登入一次即恢復自動。
+
 ## 房型清單 (roomTypeId)
 
 ### 藍海天晴 (htid=21192239)
@@ -165,6 +199,7 @@ result = query_room_state("21192239", "2026-12-20", "2026-12-26")
 - `expedia_login.py` - 登入與狀態檢查
 - `expedia_query_room_state.py` - 逐日房態查詢
 - `expedia_query_booking.py` - 預訂查詢 (一家或全部民宿; GraphQL reservationSearchV2; --date-type 決定類型)
+- `expedia_booking_watcher.py` - 預訂輪詢 watcher: 排程 diff -> Kafka 事件 (new_booking / cancellation; 運維事件 -> events-epc-watch-status)
 - `mgr_query_room_state.py` - mgr125 空房查詢 (u-penghu 管理站, 與 EPC 獨立)
 - `expedia_multi_set_room_avail.py` - 大量更新供應情況 (開關房 + 庫存數量)
 - `expedia_multi_set_room_price.py` - 大量更新房價和限制 (指定星期幾設定房價)
