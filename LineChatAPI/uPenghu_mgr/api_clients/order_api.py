@@ -49,7 +49,7 @@ def normalize_date(value: str | None, *, end: bool = False) -> str:
     return f"{y:04d}-{mo:02d}-{d:02d}"
 
 
-def parse_cpid(value: str | None) -> list[int]:
+def parse_cpid(value: str | int | None) -> list[int]:
     """把公司編號字串解析成整數清單. 空字串回傳預設清單."""
     s = (str(value).strip() if value else "") or DEFAULT_CPID
     nums = re.findall(r"\d+", s)

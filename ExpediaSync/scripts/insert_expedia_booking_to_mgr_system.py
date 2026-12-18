@@ -117,7 +117,7 @@ def _room_label(r: dict) -> str:
 
 
 def _resolve_cpid(ev: dict, cpid_arg: str, pdtypeid: int, token: str,
-                  first_date: str) -> tuple[str, list[dict], dict]:
+                  first_date: str) -> tuple[str, list[dict], list[dict]]:
     """決定用哪個 cpid 查詢, 回傳 (cpid, 第一夜rows, 第一夜rows的scoped集合)。
 
     cpid_arg == 'auto' (預設): 依候選清單 (env MGR_CPIDS, 預設 1,2,105) 逐家查第一夜,
@@ -149,15 +149,16 @@ def _resolve_cpid(ev: dict, cpid_arg: str, pdtypeid: int, token: str,
         except mqr.FreeRoomError:
             continue
         scoped_cp = _scope_rows(rows, ev, 0)  # 只比民宿, 不比房型
-        cps = {r.get("CPName") for r in scoped_cp}
-        if ev.get("property") and cps and any(_norm(ev["property"]) in _norm(x) or _norm(x) in _norm(ev["property"]) for x in cps):
+        cps = {str(x) for x in (r.get("CPName") for r in scoped_cp) if x}
+        prop = str(ev.get("property") or "")
+        if prop and cps and any(_norm(prop) in _norm(x) or _norm(x) in _norm(prop) for x in cps):
             return c, rows, _scope_rows(rows, ev, 1)
         if first is None and rows:
             first = (c, rows)
     if first:
         print(f"[提示] property '{ev.get('property')}' 比不到任何公司 CPName, 改用 {first[0]}。")
         return first[0], first[1], _scope_rows(first[1], ev, 1)
-    raise SystemExit(f"錯誤: 候選公司 {candidates} 都查无 '{first_date}' 空房資料。")
+    raise SystemExit(f"錯誤: 候選公司 {candidates} 都查無 '{first_date}' 空房資料。")
 
 
 def _night_available(rows: list[dict]) -> dict:
