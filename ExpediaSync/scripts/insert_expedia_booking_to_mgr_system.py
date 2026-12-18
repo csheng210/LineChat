@@ -1,0 +1,274 @@
+"""insert_expedia_booking_to_mgr_system.py - 把 EPC 新訂單接入 mgr125 管理站。
+
+輸入一則 events-epc-booking 的 new_booking 事件 (JSON), 流程:
+  1) 用 mgr_query_room_state.fetch_free_rooms 逐夜查詢管理站空房狀況
+     (checkin ~ checkout-1, 每晚一個 dtStart)。
+  2) 「連續空房」判定: 每一夜的空房房型集合取交集 —
+     必須有「同一間房 (PDID)」在預定期間每一夜都可訂, 才算有連續空房。
+     (例: 三天兩夜, A 房只有 2/17 空、B 房只有 2/18 空 -> 交集為空 -> 超賣)
+  3) 有連續空房 -> mgr_insert_newbooking()   (目前只打印「串接到系統預定」)
+     無連續空房 -> mgr_insert_overbooking()  (打印「系統已經沒有空房, 超賣, 需要人工處理」)
+
+範圍比對:
+  - 民宿: 事件的 property 比對資料列的 CPName (比不到退回全部公司)。
+  - 房型: 事件的 room 與 PDName 雙向子字串比對 (EPC 多英文/mgr 多中文,
+    比不到退回該民宿全部房型)。--room-match 0 可关闭比對。
+
+事件來源: expedia_booking_watcher.py 發布到 Kafka events-epc-booking 的內容, 例:
+  {"event":"new_booking","htid":"21192239","property":"藍海天晴",
+   "confirmation_number":"2625677105","guest":"建聖 陳",
+   "checkin":"2027-02-17","checkout":"2027-02-19","room":"Standard Double Room", ...}
+
+用法:
+  python scripts/insert_expedia_booking_to_mgr_system.py --event-file event.json
+  type event.json | python scripts/insert_expedia_booking_to_mgr_system.py
+  python scripts/insert_expedia_booking_to_mgr_system.py --event "{...}"
+  --cpid 指定公司 (預設 auto: 依事件 property 自動找出對應公司編號);
+  --room-match 0 關閉房型比對。公司候選清單可用 .env 的 MGR_CPIDS (預設 1,2,105)。
+
+設定: 自動載入 ExpediaSync/.env (MGR_TOKEN 等, 同 mgr_query_room_state.py)。
+"""
+from __future__ import annotations
+
+import argparse
+import datetime as _dt
+import json
+import sys
+
+import mgr_query_room_state as mqr
+
+ROOM_MATCH_DEFAULT = 1
+
+# htid -> mgr125 公司編號 (cpid) 對照表: 每則 new_booking 事件必帶單一 htid,
+# 直接對照最確定; 可用 .env 的 MGR_HTID_CPIDS (JSON) 覆蓋/擴充。
+# 21192239=藍海天晴, 21192356=藍海風晴, 35574540=飛樂米星空號
+import os as _os
+try:
+    HTID_CPIDS = json.loads(_os.environ.get("MGR_HTID_CPIDS") or "{}") or {
+        "21192239": "2",
+        "21192356": "1",
+        "35574540": "105",
+    }
+except ValueError:
+    HTID_CPIDS = {"21192239": "2", "21192356": "1", "35574540": "105"}
+
+
+def load_event(args) -> dict:
+    """從 --event / --event-file / stdin 讀事件 JSON。"""
+    raw = None
+    if args.event:
+        raw = args.event
+    elif args.event_file:
+        from pathlib import Path
+        raw = Path(args.event_file).read_text(encoding="utf-8-sig")
+    elif not sys.stdin.isatty():
+        raw = sys.stdin.read()
+    if not raw or not raw.strip():
+        raise SystemExit("錯誤: 請用 --event / --event-file / stdin 提供事件 JSON。")
+    try:
+        ev = json.loads(raw)
+    except ValueError as exc:
+        raise SystemExit(f"錯誤: 事件 JSON 解析失敗: {exc}")
+    if not isinstance(ev, dict):
+        raise SystemExit("錯誤: 事件內容須為 JSON 物件。")
+    return ev
+
+
+def _nights(checkin: str, checkout: str) -> list[str]:
+    """checkin(含) ~ checkout(不含) 的每一夜日期字串。"""
+    d0 = _dt.date.fromisoformat(checkin)
+    d1 = _dt.date.fromisoformat(checkout)
+    if d1 <= d0:
+        raise SystemExit(f"錯誤: checkout({checkout}) 須晚於 checkin({checkin})。")
+    out = []
+    d = d0
+    while d < d1:
+        out.append(d.isoformat())
+        d += _dt.timedelta(days=1)
+    return out
+
+
+def _norm(s: str) -> str:
+    return "".join((s or "").split()).lower()
+
+
+def _scope_rows(rows: list[dict], ev: dict, room_match: int) -> list[dict]:
+    """依事件篩選範圍: 先民宿 (property ~ CPName), 再房型 (room ~ PDName)。比不到退回上一層全部。"""
+    if rows and ev.get("property"):
+        by_cp = [r for r in rows if _norm(ev["property"]) in _norm(r.get("CPName", "")) or _norm(r.get("CPName", "")) in _norm(ev["property"])]
+        if by_cp:
+            rows = by_cp
+    if room_match and rows and ev.get("room"):
+        by_pd = [r for r in rows if _norm(ev["room"]) in _norm(r.get("PDName", "")) or _norm(r.get("PDName", "")) in _norm(ev["room"])]
+        if by_pd:
+            rows = by_pd
+    return rows
+
+
+def _room_label(r: dict) -> str:
+    return f"{r.get('CPName', '')} {r.get('PDName', '')} (PDID={r.get('PDID')})"
+
+
+def _resolve_cpid(ev: dict, cpid_arg: str, pdtypeid: int, token: str,
+                  first_date: str) -> tuple[str, list[dict], dict]:
+    """決定用哪個 cpid 查詢, 回傳 (cpid, 第一夜rows, 第一夜rows的scoped集合)。
+
+    cpid_arg == 'auto' (預設): 依候選清單 (env MGR_CPIDS, 預設 1,2,105) 逐家查第一夜,
+    用事件的 property 比對 CPName, 命中即用該家; 都不中就退回第一家有資料的。
+    其餘: 直接用指定值。
+    """
+    if cpid_arg and cpid_arg.lower() != "auto":
+        rows = mqr.fetch_free_rooms(pdtypeid=pdtypeid, inner=1, cpid=cpid_arg, dtstart=first_date, token=token)
+        return cpid_arg, rows, _scope_rows(rows, ev, 1)
+    # auto: (1) htid 對照表優先 (每則事件必帶單一 htid, 最確定)
+    import os
+    htid = str(ev.get("htid") or "").strip()
+    mapped = HTID_CPIDS.get(htid)
+    if mapped:
+        try:
+            rows = mqr.fetch_free_rooms(pdtypeid=pdtypeid, inner=1, cpid=mapped, dtstart=first_date, token=token)
+        except mqr.AuthError:
+            raise
+        except mqr.FreeRoomError as exc:
+            print(f"[提示] htid={htid} 對照到 cpid={mapped} 但查詢失敗 ({exc}), 改走名稱比對。")
+        else:
+            return mapped, rows, _scope_rows(rows, ev, 1)
+    # (2) fallback: property 名稱比對候選清單
+    candidates = [c.strip() for c in (os.environ.get("MGR_CPIDS") or "1,2,105").split(",") if c.strip()]
+    first = None
+    for c in candidates:
+        try:
+            rows = mqr.fetch_free_rooms(pdtypeid=pdtypeid, inner=1, cpid=c, dtstart=first_date, token=token)
+        except mqr.FreeRoomError:
+            continue
+        scoped_cp = _scope_rows(rows, ev, 0)  # 只比民宿, 不比房型
+        cps = {r.get("CPName") for r in scoped_cp}
+        if ev.get("property") and cps and any(_norm(ev["property"]) in _norm(x) or _norm(x) in _norm(ev["property"]) for x in cps):
+            return c, rows, _scope_rows(rows, ev, 1)
+        if first is None and rows:
+            first = (c, rows)
+    if first:
+        print(f"[提示] property '{ev.get('property')}' 比不到任何公司 CPName, 改用 {first[0]}。")
+        return first[0], first[1], _scope_rows(first[1], ev, 1)
+    raise SystemExit(f"錯誤: 候選公司 {candidates} 都查无 '{first_date}' 空房資料。")
+
+
+def _night_available(rows: list[dict]) -> dict:
+    """單一夜的可訂集合: {PDID: (label, 可訂數)}; 只認 NowPdCount > 0。"""
+    out = {}
+    for r in rows:
+        n = int(r.get("NowPdCount") or 0)
+        if n > 0:
+            out[str(r.get("PDID"))] = (_room_label(r), n)
+    return out
+
+
+def consecutive_check(nights_avail: list[dict]) -> dict:
+    """純函數: 各夜可訂集合取交集 -> 連續空房判定。
+
+    nights_avail: [{date, available: {PDID: (label, n)}, ...}, ...]
+    回傳 {all_available, common: {PDID: (label, 各夜最小可訂數)}, per_night: [...]}
+    """
+    if not nights_avail:
+        return {"all_available": False, "common": {}, "per_night": []}
+    common = dict(nights_avail[0]["available"])
+    for night in nights_avail[1:]:
+        common = {pid: (info[0], min(info[1], night["available"][pid][1]))
+                  for pid, info in common.items() if pid in night["available"]}
+    return {
+        "all_available": bool(common),
+        "common": common,
+        "per_night": [{"date": n["date"], "available_count": len(n["available"])} for n in nights_avail],
+    }
+
+
+def check_availability(ev: dict, cpid: str, pdtypeid: int, room_match: int) -> dict:
+    """逐夜查空房 -> 连续空房交集判定。"""
+    checkin = str(ev.get("checkin") or "").strip()
+    checkout = str(ev.get("checkout") or "").strip()
+    if not checkin or not checkout:
+        raise SystemExit("錯誤: 事件缺少 checkin/checkout 欄位。")
+    token = mqr.DEFAULT_TOKEN
+    dates = _nights(checkin, checkout)
+    try:
+        cpid, rows0, scoped0 = _resolve_cpid(ev, cpid, pdtypeid, token, dates[0])
+    except mqr.AuthError as exc:
+        raise SystemExit(f"錯誤: MGR_TOKEN 無效/過期: {exc}")
+    print(f"  公司: cpid={cpid}")
+    nights_avail = [{"date": dates[0], "rows": len(scoped0), "available": _night_available(scoped0)}]
+    for date in dates[1:]:
+        try:
+            rows = mqr.fetch_free_rooms(pdtypeid=pdtypeid, inner=1, cpid=cpid, dtstart=date, token=token)
+        except mqr.AuthError as exc:
+            raise SystemExit(f"錯誤: MGR_TOKEN 無效/過期: {exc}")
+        except mqr.FreeRoomError as exc:
+            raise SystemExit(f"錯誤: 查詢 {date} 空房失敗: {exc}")
+        scoped = _scope_rows(rows, ev, room_match)
+        nights_avail.append({"date": date, "rows": len(scoped), "available": _night_available(scoped)})
+    result = consecutive_check(nights_avail)
+    result["nights_detail"] = [
+        {"date": n["date"], "rooms": n["rows"], "available": len(n["available"])} for n in nights_avail
+    ]
+    return result
+
+
+def _fmt_common(common: dict, limit: int = 8) -> str:
+    items = list(common.items())
+    head = "; ".join(f"{info[0]} x{info[1]}" for _pid, info in items[:limit])
+    if len(items) > limit:
+        head += f"; ... 共 {len(items)} 種"
+    return head
+
+
+def mgr_insert_newbooking(ev: dict, av: dict) -> None:
+    """(預留) 接入系統訂單; 目前只打印。"""
+    print("串接到系統預定")
+    print(f"  確認號: {ev.get('confirmation_number', '?')} | 民宿: {ev.get('htid', '?')} {ev.get('property', '')}")
+    print(f"  客人: {ev.get('guest', '')} | {ev.get('checkin')} ~ {ev.get('checkout')} | 房型: {ev.get('room', '')}")
+    for n in av["nights_detail"]:
+        print(f"  - {n['date']}: 候選房型 {n['rooms']} 種, 當夜可訂 {n['available']} 種")
+    print(f"  連續空房 (每晚同一間皆可訂): {_fmt_common(av['common'])}")
+
+
+def mgr_insert_overbooking(ev: dict, av: dict) -> None:
+    """(預留) 超賣 handling; 目前只打印。"""
+    print("系統已經沒有空房, 超賣, 需要人工處理")
+    print(f"  確認號: {ev.get('confirmation_number', '?')} | 民宿: {ev.get('htid', '?')} {ev.get('property', '')}")
+    print(f"  客人: {ev.get('guest', '')} | {ev.get('checkin')} ~ {ev.get('checkout')} | 房型: {ev.get('room', '')}")
+    for n in av["nights_detail"]:
+        flag = "有空房" if n["available"] else "客滿"
+        print(f"  - {n['date']}: {flag} (候選 {n['rooms']} 種, 可訂 {n['available']} 種)")
+    if not any(n["available"] for n in av["nights_detail"]):
+        print("  原因: 預定期間内有夜晚完全無空房。")
+    else:
+        print("  原因: 各夜雖有空房, 但無「同一間房」可連續住满整個期間 (交集為空)。")
+
+
+def main(argv: list[str] | None = None) -> int:
+    p = argparse.ArgumentParser(description="EPC 新訂單 -> 查 mgr125 連續空房 -> 接入或標記超賣")
+    src = p.add_mutually_exclusive_group()
+    src.add_argument("--event", help="事件 JSON 字串")
+    src.add_argument("--event-file", help="事件 JSON 檔路徑")
+    p.add_argument("--cpid", default="auto", help="公司編號 (預設 auto: 依 property 自動比對; 可用 .env MGR_CPIDS 設定候選清單)")
+    p.add_argument("--pdtypeid", type=int, default=1, help="產品類別 (預設 1=住宿)")
+    p.add_argument("--room-match", type=int, default=ROOM_MATCH_DEFAULT,
+                   help="1=比對民宿/房型名稱(比不到退回全部); 0=不比對名稱 (預設 1)")
+    args = p.parse_args(argv)
+
+    ev = load_event(args)
+    if str(ev.get("event") or "") and str(ev["event"]) != "new_booking":
+        print(f"[警告] 事件類型為 {ev.get('event')}, 本腳本設計處理 new_booking, 仍繼續處理。")
+
+    print(f"[1/2] 查詢 mgr125 空房 (cpid={args.cpid}, {ev.get('checkin')} ~ {ev.get('checkout')}) ...")
+    av = check_availability(ev, args.cpid, args.pdtypeid, args.room_match)
+    if av["all_available"]:
+        print(f"[2/2] 有連續空房 ({len(av['common'])} 種房型每晚皆可訂):")
+        mgr_insert_newbooking(ev, av)
+    else:
+        print("[2/2] 無連續空房:")
+        mgr_insert_overbooking(ev, av)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

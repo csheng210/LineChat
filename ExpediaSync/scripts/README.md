@@ -59,6 +59,35 @@ Session 容錯: 每次成功執行自動把最新 cookie 存回 `state/epc-cooki
 快照失效時 `ensure_login` 自動注入恢復; 真的需要 MFA 才發 `session_expired` 事件,
 人工到常駐 Chrome 登入一次即恢復自動。
 
+## EPC 訂單接入 mgr125 (insert_expedia_booking_to_mgr_system.py)
+
+輸入一則 `events-epc-booking` 的 `new_booking` 事件 JSON, 用 `mgr_query_room_state`
+逐夜查 mgr125 空房 (checkin ~ checkout-1), 做**連續空房交集**判定:
+
+- 每一夜的可訂房型集合取交集 — 必須有「同一間房 (PDID)」每晚都可訂, 才算有連續空房
+  (例: 三天兩夜, A 房只有 2/17 空、B 房只有 2/18 空 -> 交集空 -> 超賣)
+- 有連續空房 -> `mgr_insert_newbooking()` (目前只打印「串接到系統預定」)
+- 無連續空房 -> `mgr_insert_overbooking()` (打印「系統已經沒有空房, 超賣, 需要人工處理」)
+
+```powershell
+# 事件檔 / stdin / 字串 三種輸入皆可
+.venv\Scripts\python.exe scripts\insert_expedia_booking_to_mgr_system.py --event-file event.json
+type event.json | .venv\Scripts\python.exe scripts\insert_expedia_booking_to_mgr_system.py
+# --cpid 指定公司 (預設 auto); --room-match 0 關閉名稱比對
+# cpid 解析: htid 對照表 (21192239->2 藍海天晴, 21192356->1 藍海風晴, 35574540->105 飛樂米,
+#  可用 env MGR_HTID_CPIDS JSON 覆蓋) 優先; 未知 htid 退回 property~CPName 名稱比對 (env MGR_CPIDS)
+```
+
+範圍比對: 民宿 (property ~ CPName, 決定 cpid) 與房型 (room ~ PDName) 皆採雙向
+子字串比對, 比不到時退回上一層全部。`MGR_TOKEN` 需在環境變數 (User 層級) 或 `.env`。
+
+測試 (25  case, mock 空房查詢不打網路; 含 MGR_TOKEN 時多跑一組實際查詢):
+
+```powershell
+.venv\Scripts\python.exe -m unittest discover -s tests -v   # 在 ExpediaSync 目錄
+```
+
+
 ## 房型清單 (roomTypeId)
 
 ### 藍海天晴 (htid=21192239)
