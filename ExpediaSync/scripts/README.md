@@ -80,6 +80,11 @@ cd C:\Users\Administrator\Documents\LineChat\ExpediaSync\scripts
 python expedia_query_room_state.py --htid 21192239 --from 2026-12-20 --to 2026-12-26
 python expedia_query_room_state.py --htid 21192239 --date 2026-12-20
 python expedia_query_room_state.py --htid 21192239 --from 2027-01-01 --to 2027-03-31 --json out.json
+
+# 新預訂 (今日; --all 全部民宿)
+python expedia_query_booking.py --htid 21192239
+python expedia_query_booking.py --all
+python expedia_query_booking.py --all --from 2026-12-01 --to 2026-12-18 --json -
 ```
 
 - 主控台印出矩陣: 列=日期, 欄=房型, `O(間數)`=開房可售, `X(sellState)`=關房。
@@ -159,5 +164,7 @@ result = query_room_state("21192239", "2026-12-20", "2026-12-26")
 - `epc_common.py` - 共用 session/登入/API helper
 - `expedia_login.py` - 登入與狀態檢查
 - `expedia_query_room_state.py` - 逐日房態查詢
+- `expedia_query_booking.py` - 預訂查詢 (一家或全部民宿; GraphQL reservationSearchV2; --date-type 決定類型)
+- `mgr_query_room_state.py` - mgr125 空房查詢 (u-penghu 管理站, 與 EPC 獨立)
 - `expedia_multi_set_room_avail.py` - 大量更新供應情況 (開關房 + 庫存數量)
 - `expedia_multi_set_room_price.py` - 大量更新房價和限制 (指定星期幾設定房價)
