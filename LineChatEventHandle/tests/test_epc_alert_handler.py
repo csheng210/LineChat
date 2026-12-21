@@ -89,7 +89,7 @@ class TestHandlerDispatch(unittest.TestCase):
         lines, slips = [], []
         h._send_line = lambda text: lines.append(text)
         h._create_pending_slip = lambda ev: slips.append(ev)
-        with mock.patch.object(config, "ALERT_PENDING_SLIP", True):
+        with mock.patch.multiple(config, ALERT_PENDING_SLIP=True, ALERT_LINE_RECIPIENT="管理者"):
             h._process(MANUAL_EV)
         self.assertEqual(len(lines), 1)
         self.assertIn("2625677105", lines[0])
@@ -101,9 +101,20 @@ class TestHandlerDispatch(unittest.TestCase):
         lines, slips = [], []
         h._send_line = lambda text: lines.append(text)
         h._create_pending_slip = lambda ev: slips.append(ev)
-        h._process({"event": "watch_error", "source": "epc-watcher", "detail": "boom"})
+        with mock.patch.object(config, "ALERT_LINE_RECIPIENT", "管理者"):
+            h._process({"event": "watch_error", "source": "epc-watcher", "detail": "boom"})
         self.assertEqual(len(lines), 1)
         self.assertEqual(slips, [])
+
+    def test_process_empty_recipient_skips_line_keeps_slip(self):
+        h = self._handler()
+        lines, slips = [], []
+        h._send_line = lambda text: lines.append(text)
+        h._create_pending_slip = lambda ev: slips.append(ev)
+        with mock.patch.multiple(config, ALERT_PENDING_SLIP=True, ALERT_LINE_RECIPIENT=""):
+            h._process(MANUAL_EV)
+        self.assertEqual(lines, [])       # 未設定收件人 -> 不發 LINE
+        self.assertEqual(len(slips), 1)   # 待處理單仍建
 
     def test_ingest_decodes_bytes(self):
         h = self._handler()

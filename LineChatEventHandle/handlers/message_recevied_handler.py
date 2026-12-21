@@ -1,7 +1,8 @@
 """handlers/message_recevied_handler.py - events-line-message-recevied 的處理程式。
 
 收到 events-line-message-recevied(同步完成)後:
-  1) 由事件內容(unreadFiles 檔名 = {民宿}-{日期}-{客人}.json)解析出 hotelname + name。
+  1) 由事件內容(unreadFiles 檔名 = {民宿}-{日期}-{客人}.json)解析出 hotelname + name,
+     並從 matches[].content 帶入客人最新訊息(供下游 SuggestionReplyHandler 顯示)。
   2) 對每組 (hotelname, name) 透過 LineChatActions 的 chat_vllm_suggest.suggest_reply_by_person
      找到歷史紀錄檔並產出建議回覆。
   3) 發布建議回覆到 events-line-reply-suggest。
@@ -57,10 +58,23 @@ def _load_suggest():
 
 
 def _parse_pairs(value):
-    """從事件內容解析 (hotelname, name) 清單(去重, 保序)。"""
+    """從事件內容解析 {hotelname, name, content} 清單(去重, 保序)。
+
+    content = 客人最新訊息(取事件 matches[].content, 同客人以最後一則為準);
+    事件未帶 matches 時 content 為空字串(下游顯示 "(無)")。
+    """
     v = _decode(value)
     if not v:
         return []
+    # matches: (hotelname, name) -> 最新訊息內容(依批次順序, 後者蓋前者)
+    latest = {}
+    for m in (v.get("matches") or []):
+        if not isinstance(m, dict):
+            continue
+        h = str(m.get("hotelname") or "").strip()
+        p = str(m.get("name") or "").strip()
+        if h and p:
+            latest[(h, p)] = str(m.get("content") or "").strip()
     pairs = []
     seen = set()
     # 主來源: unreadFiles 檔名 {民宿}-{日期}-{客人}.json
@@ -71,7 +85,8 @@ def _parse_pairs(value):
         hotel, person = m.group(1), m.group(2)
         if (hotel, person) not in seen:
             seen.add((hotel, person))
-            pairs.append((hotel, person))
+            pairs.append({"hotelname": hotel, "name": person,
+                          "content": latest.get((hotel, person), "")})
     # 備援: 事件若直接帶 line_user
     lu = v.get("line_user")
     if isinstance(lu, dict):
@@ -79,7 +94,8 @@ def _parse_pairs(value):
         person = (lu.get("name") or "").strip()
         if hotel and person and (hotel, person) not in seen:
             seen.add((hotel, person))
-            pairs.append((hotel, person))
+            pairs.append({"hotelname": hotel, "name": person,
+                          "content": latest.get((hotel, person), "")})
     return pairs
 
 
@@ -88,7 +104,7 @@ class MessageReceviedHandler(TopicHandler):
 
     def __init__(self, producer, topics) -> None:
         super().__init__(producer, topics)
-        self._batch = []    # 累積的 (hotelname, name) 清單(去重保序)
+        self._batch = []    # 累積的 {hotelname, name, content} 清單(去重保序)
         self._due_at = 0
 
     def ingest(self, value, topic: str) -> None:
@@ -117,7 +133,8 @@ class MessageReceviedHandler(TopicHandler):
             return
         chat_dir = config.DATA_DIR / "chat_history"
         results = []
-        for hotel, person in batch:
+        for item in batch:
+            hotel, person = item["hotelname"], item["name"]
             try:
                 result, _text, _usage = mod.suggest_reply_by_person(
                     hotel, person,
@@ -130,6 +147,7 @@ class MessageReceviedHandler(TopicHandler):
             results.append({
                 "hotelname": hotel,
                 "name": person,
+                "content": item.get("content", ""),
                 "ok": ok,
                 "reply": result.get("reply", ""),
                 "basis": result.get("basis", []),

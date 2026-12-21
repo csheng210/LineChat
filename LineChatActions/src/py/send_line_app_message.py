@@ -99,13 +99,18 @@ def line_running() -> bool:
 
 
 def connect_line(timeout: float):
-    """回傳 (Application, WindowSpecification); 找不到回傳 (None, None)。"""
+    """回傳 (Application, WindowSpecification); 找不到回傳 (None, None)。
+
+    主視窗與殘留的聊天視窗(ChatWindow)標題都可能是 "LINE", 用
+    class_name=AllInOneWindow 去歧義 (否則 pywinauto 以 title 比對到多筆會拋
+    ElementAmbiguousError, 重試到逾時 -> 誤報「無法連線到 LINE 主視窗」)。
+    """
     app = Application(backend="uia")
     deadline = time.time() + timeout
     while time.time() < deadline:
         try:
-            app.connect(title=LINE_TITLE)
-            win = app.window(title=LINE_TITLE)
+            app.connect(class_name="AllInOneWindow", title=LINE_TITLE)
+            win = app.window(class_name="AllInOneWindow", title=LINE_TITLE)
             win.wait("visible", timeout=timeout)
             return app, win
         except (ElementNotFoundError, Exception):
@@ -186,6 +191,10 @@ def search_and_open(win, name: str, wait: float) -> bool:
 
     items = lst.children(control_type="ListItem")
     if not items:
+        # 部分 LINE 桌面版 UIA 樹把結果列渲染成 Button(非 ListItem), 一併收。
+        items = [it for it in lst.children()
+                 if it.element_info.control_type in ("ListItem", "Button")]
+    if not items:
         print("[結果] 搜尋無對应手好友 (列表為空)。")
         return False
 
@@ -196,24 +205,37 @@ def search_and_open(win, name: str, wait: float) -> bool:
         print("[結果] 無真正結果列 (僅有區塊標題)。")
         return False
 
-    first = result_rows[0]
-    first.click_input()
+    # 優先取名稱含關鍵字的結果列, 避免誤點第一筆(搜尋過濾延遲時列表可能未更新)。
+    matched = [it for it in result_rows if name in (it.element_info.name or "")]
+    first = matched[0] if matched else result_rows[0]
+    # 實測: 座標 click_input 點搜尋結果列不會開啟對話, UIA invoke() 才會。
+    try:
+        first.invoke()
+    except Exception:
+        first.click_input()
     print(f"[點選] 已點選第一筆結果 (結果列 {len(result_rows)} 筆 / 含標題共 {len(items)} 筆)")
     time.sleep(1.5)
     return True
 
 
-def find_chat_window(name: str, timeout: float = 6.0):
-    """搜尋結果點開後, LINE 桌面版會把該對話開在獨立視窗(標題=好友名稱)。
+def find_chat_window(name: str, timeout: float = 6.0, exclude: set | None = None):
+    """搜尋結果點開後, LINE 桌面版會把該對話開在獨立 ChatWindow(1對1 標題=好友名稱;
+    部分群組/未完整載入的視窗標題可能只是 "LINE")。
 
-    回傳該視窗; 逾時找不到回 None(呼叫端退回主視窗)。"""
+    比對: 標題 == name 或含 name(非主視窗標題, 且须有輸入框); 或點擊後新開的
+    視窗(handle 不在 exclude 快照)。回傳該視窗; 逾時找不到回 None(呼叫端退回主視窗)。"""
     deadline = time.time() + timeout
     while time.time() < deadline:
         for w in Desktop(backend="uia").windows():
             t = (w.window_text() or "").strip()
-            if not t or t == LINE_TITLE or len(t) > 60:
-                continue
-            if t != name and name not in t:
+            is_cw = False
+            try:
+                is_cw = w.class_name() == "ChatWindow"
+            except Exception:
+                pass
+            title_hit = bool(t) and t != LINE_TITLE and len(t) <= 60 and (t == name or name in t)
+            new_hit = exclude is not None and is_cw and w.handle not in exclude
+            if not (title_hit or new_hit):
                 continue
             try:
                 eds = w.descendants(control_type="Edit")
@@ -390,11 +412,19 @@ def main() -> int:
         print("[錯誤] 無法連線到 LINE 主視窗。")
         return 3
 
+    # 點擊前快照既有 ChatWindow handles: 點擊後新增者即目標對話視窗。
+    before: set = set()
+    for w in Desktop(backend="uia").windows():
+        try:
+            if w.class_name() == "ChatWindow":
+                before.add(w.handle)
+        except Exception:
+            pass
     if not search_and_open(win, args.name, wait=args.search_wait):
         return 4
 
     # LINE 桌面版: 對話開在獨立視窗(標題=好友名稱); 主視窗留在搜尋頁。
-    chat_win = find_chat_window(args.name)
+    chat_win = find_chat_window(args.name, exclude=before)
     target = chat_win if chat_win is not None else win
     if chat_win is not None:
         print(f"[對話] 使用獨立對話視窗: {chat_win.window_text()!r}")

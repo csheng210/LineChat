@@ -115,8 +115,11 @@ class EpcAlertHandler(TopicHandler):
     def _process(self, ev: dict) -> None:
         slip = ev.get("event") == "manual_action_required" and config.ALERT_PENDING_SLIP
         text = build_line_message(ev, pending_slip=bool(slip))
-        print(f"[epc-alert] LINE 通知 -> {config.ALERT_LINE_RECIPIENT}:\n{text}")
-        self._send_line(text)
+        if config.ALERT_LINE_RECIPIENT:
+            print(f"[epc-alert] LINE 通知 -> {config.ALERT_LINE_RECIPIENT}:\n{text}")
+            self._send_line(text)
+        else:
+            print("[epc-alert] ALERT_LINE_RECIPIENT 未設定(.env), 跳過 LINE 通知。")
         if ev.get("event") == "manual_action_required" and config.ALERT_PENDING_SLIP:
             self._create_pending_slip(ev)
 

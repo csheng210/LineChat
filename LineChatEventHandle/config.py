@@ -68,7 +68,8 @@ KAFKA_SASL_PASSWORD = os.environ.get("KAFKA_SASL_PASSWORD") or ""
 
 # ---- EPC 告警通知(EpcAlertHandler) ----
 # LINE 通知管理者(LINE desktop app, 走 LineChatActions 的 send_line_app_message.py)。
-ALERT_LINE_RECIPIENT = os.environ.get("ALERT_LINE_RECIPIENT", "陳建聖")
+# 收件人由 .env 的 ALERT_LINE_RECIPIENT 設定(不寫死於程式); 未設定時 handler 跳過 LINE 通知。
+ALERT_LINE_RECIPIENT = (os.environ.get("ALERT_LINE_RECIPIENT") or "").strip()
 # manual_action_required 是否同時建 mgr125 待處理需求單(人工處理工作清單)。
 ALERT_PENDING_SLIP = _bool("ALERT_PENDING_SLIP", True)
 # 单次 LINE 发送(含 vLLM 截图验证)的逾时秒数。

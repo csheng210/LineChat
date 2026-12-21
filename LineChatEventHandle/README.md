@@ -52,7 +52,7 @@ python -m venv .venv
 
 - `manual_action_required`(超賣/房型比不到/建單失敗等, 由 ExpediaSync 的 insert 腳本
   或 ExpediaHandler 發出) -> 1) 用 LINE desktop app 通知管理者(`ALERT_LINE_RECIPIENT`,
-  預設「陳建聖」, 走 LineChatActions 的 `send_line_app_message.py`); 2) 建 mgr125
+  由 `.env` 設定, 走 LineChatActions 的 `send_line_app_message.py`; 未設定則跳過 LINE 通知); 2) 建 mgr125
   「待處理需求單」(`ALERT_PENDING_SLIP=1`, `mgr_demand_insert.py --no-rooms`)當人工
   工作清單, 備註含 EPC 確認號, 可用 `/demand/listkeyword?keyword=EPC{確認號}` 搜尋。
 - `session_expired` / `watch_error`(watcher 運維) -> 只 LINE 通知。
@@ -65,6 +65,23 @@ python -m venv .venv
 .\.venv\Scripts\python.exe -c "import json; from kafka import KafkaProducer; p=KafkaProducer(bootstrap_servers=['192.168.1.83:29092'], value_serializer=lambda v: json.dumps(v, ensure_ascii=False).encode('utf-8')); p.send('events-epc-alert', key=b'999900999', value={'event':'manual_action_required','source':'manual-test','kind':'overbooking','htid':'21192239','property':'藍海天晴','confirmation_number':'999900999','guest':'測試 客人','checkin':'2027-03-01','checkout':'2027-03-02','room':'Standard Double Room','detail':['手動測試'],'detected_at':'manual'}); p.flush(); p.close()"
 ```
 
+
+## 回覆建議通知(SuggestionReplyHandler)
+
+訂閱 `events-line-reply-suggest`(MessageReceviedHandler 依客人歷史紀錄產出的建議回覆),
+每組客人各發一則 LINE 訊息給管理者 review(收件人 `ALERT_LINE_RECIPIENT` 由 `.env` 設定,
+未設定則跳過 LINE 通知; 走 LineChatActions 的 `send_line_app_message.py`, 含 vLLM 截圖驗證)。
+訊息內容: 民宿名稱 / 客戶名稱 / 客戶最新訊息(`content`, 由 MessageReceviedHandler
+自 `events-line-message-recevied` 的 matches 带入) / 建議回覆(`reply`)。
+
+每則事件在背景執行緒處理, 同一事件內多位客人依序送出, 跨事件以鎖序列化
+(LINE 剪貼簿/焦点共用); 輸出以 `[reply-suggest]` 前綴印在 `logs/event_handle.log`,
+LINE 截圖存 `logs/reply_suggest_*.png`。
+
+```powershell
+# 手動发一則測試建議(在 LineChatEventHandle 目錄, 需 EventHandle 執行中)
+.\.venv\Scripts\python.exe -c "import json; from kafka import KafkaProducer; p=KafkaProducer(bootstrap_servers=['192.168.1.83:29092'], value_serializer=lambda v: json.dumps(v, ensure_ascii=False).encode('utf-8')); p.send('events-line-reply-suggest', key=b'test', value={'source':'manual-test','at':'manual','count':1,'suggestions':[{'hotelname':'藍海天晴','name':'測試 客人','content':'你好, 想問 2/17 還有房嗎?','reply':'您好, 2/17 尚有空房。','ok':True}]}); p.flush(); p.close()"
+```
 
 ## 查看 Kafka 訊息(kafka_peek.py)
 
