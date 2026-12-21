@@ -17,7 +17,7 @@ sys.path.insert(0, str(REPO))
 
 import config  # noqa: E402
 from handlers.suggestion_reply_handler import (  # noqa: E402
-    SuggestionReplyHandler, build_line_message,
+    SuggestionReplyHandler, build_line_message, _resolve_channel_token,
 )
 
 SUG = {
@@ -26,6 +26,7 @@ SUG = {
     "reply": "您好, 2/17 尚有空房, 歡迎線上訂。",
     "ok": True, "basis": [], "caveat": None,
     "chat_file": "藍海天晴-2027-02-16-王小明.json", "error": None,
+    "reply_token": "rt-wang", "user_id": "U-wang",
 }
 EVENT = {"source": "LineChatEventHandle", "at": "2027-01-01T10:00:00+08:00",
          "count": 1, "suggestions": [SUG]}
@@ -116,6 +117,106 @@ class TestHandlerDispatch(unittest.TestCase):
         h = self._handler()
         h.flush_due()
         h.flush_all()
+
+
+class TestDebugDirectReply(unittest.TestCase):
+    def _handler(self) -> SuggestionReplyHandler:
+        return SuggestionReplyHandler(producer=None, topics=[config.TOPIC_REPLY_OUT])
+
+    def test_direct_reply_success_skips_manager(self):
+        h = self._handler()
+        h._send_line = mock.Mock()
+        with mock.patch.object(config, "DEBUG_SEND_ONLY_SPECIALUSER", True), \
+             mock.patch.object(config, "DEBUG_SEND_ONLY_USER_ID", "U-special"), \
+             mock.patch.object(h, "_reply_via_token", return_value=True) as rt:
+            h._process([dict(SUG, user_id="U-special")])
+        rt.assert_called_once_with("rt-wang", SUG["reply"], "藍海天晴")
+        h._send_line.assert_not_called()
+
+    def test_direct_reply_failure_falls_back_to_manager(self):
+        h = self._handler()
+        sent = []
+        h._send_line = lambda text: sent.append(text)
+        with mock.patch.object(config, "DEBUG_SEND_ONLY_SPECIALUSER", True), \
+             mock.patch.object(config, "DEBUG_SEND_ONLY_USER_ID", "U-special"), \
+             mock.patch.object(config, "ALERT_LINE_RECIPIENT", "管理者"), \
+             mock.patch.object(h, "_reply_via_token", return_value=False):
+            h._process([dict(SUG, user_id="U-special")])
+        self.assertEqual(len(sent), 1)
+        self.assertIn("王小明", sent[0])
+
+    def test_other_user_goes_to_manager(self):
+        h = self._handler()
+        sent = []
+        h._send_line = lambda text: sent.append(text)
+        with mock.patch.object(config, "DEBUG_SEND_ONLY_SPECIALUSER", True), \
+             mock.patch.object(config, "DEBUG_SEND_ONLY_USER_ID", "U-special"), \
+             mock.patch.object(config, "ALERT_LINE_RECIPIENT", "管理者"), \
+             mock.patch.object(h, "_reply_via_token") as rt:
+            h._process([dict(SUG, user_id="U-other")])
+        rt.assert_not_called()
+        self.assertEqual(len(sent), 1)
+
+    def test_flag_off_goes_to_manager(self):
+        h = self._handler()
+        sent = []
+        h._send_line = lambda text: sent.append(text)
+        with mock.patch.object(config, "DEBUG_SEND_ONLY_SPECIALUSER", False), \
+             mock.patch.object(config, "DEBUG_SEND_ONLY_USER_ID", "U-wang"), \
+             mock.patch.object(config, "ALERT_LINE_RECIPIENT", "管理者"), \
+             mock.patch.object(h, "_reply_via_token") as rt:
+            h._process([dict(SUG, user_id="U-wang")])
+        rt.assert_not_called()
+        self.assertEqual(len(sent), 1)
+
+    def test_reply_via_token_missing_token_or_text_fails(self):
+        h = self._handler()
+        with mock.patch.object(config, "LINE_CHANNEL_TOKENS", {}), \
+             mock.patch.object(config, "LINE_CHANNEL_ACCESS_TOKEN", ""):
+            self.assertFalse(h._reply_via_token("rt", "hi"))
+        with mock.patch.object(config, "LINE_CHANNEL_TOKENS", {}), \
+             mock.patch.object(config, "LINE_CHANNEL_ACCESS_TOKEN", "tok"):
+            self.assertFalse(h._reply_via_token("", "hi"))
+
+
+class TestChannelTokenResolution(unittest.TestCase):
+    """依民宿名取用 channel access token: 精確 -> 互相包含 -> 單一键。"""
+
+    TOKENS = {"澎湖民宿藍海天晴": "t-lanhai", "澎湖民宿藍海風晴": "t-fengqing",
+              "飛樂米_澎湖民宿": "t-feilemi"}
+
+    def test_exact_substring_and_fallback(self):
+        with mock.patch.object(config, "LINE_CHANNEL_TOKENS", self.TOKENS), \
+             mock.patch.object(config, "LINE_CHANNEL_ACCESS_TOKEN", "t-default"):
+            self.assertEqual(_resolve_channel_token("澎湖民宿藍海天晴"), "t-lanhai")
+            self.assertEqual(_resolve_channel_token("藍海天晴"), "t-lanhai")
+            self.assertEqual(_resolve_channel_token("澎湖民宿藍海天晴民宿"), "t-lanhai")
+            self.assertEqual(_resolve_channel_token("飛樂米"), "t-feilemi")
+            self.assertEqual(_resolve_channel_token("藍海風晴"), "t-fengqing")
+            self.assertEqual(_resolve_channel_token("未知民宿"), "t-default")
+            self.assertEqual(_resolve_channel_token(""), "t-default")
+
+    def test_empty_values_skipped(self):
+        tokens = {"澎湖民宿藍海天晴": "", "藍海天晴": "t-real"}
+        with mock.patch.object(config, "LINE_CHANNEL_TOKENS", tokens), \
+             mock.patch.object(config, "LINE_CHANNEL_ACCESS_TOKEN", ""):
+            self.assertEqual(_resolve_channel_token("澎湖民宿藍海天晴"), "t-real")
+
+    def test_per_hotel_token_used_in_reply(self):
+        h = SuggestionReplyHandler(producer=None, topics=[config.TOPIC_REPLY_OUT])
+        captured = {}
+
+        def fake_urlopen(req, timeout=None):
+            captured["auth"] = req.get_header("Authorization")
+            raise RuntimeError("stop here")  # 不打真網路
+
+        with mock.patch.object(config, "LINE_CHANNEL_TOKENS",
+                               {"澎湖民宿藍海天晴": "t-lanhai", "飛樂米_澎湖民宿": "t-fly"}), \
+             mock.patch.object(config, "LINE_CHANNEL_ACCESS_TOKEN", "t-default"), \
+             mock.patch("handlers.suggestion_reply_handler.urllib.request.urlopen",
+                        side_effect=fake_urlopen):
+            h._reply_via_token("rt-1", "hi", "澎湖民宿藍海天晴")
+        self.assertEqual(captured.get("auth"), "Bearer t-lanhai")
 
 
 if __name__ == "__main__":

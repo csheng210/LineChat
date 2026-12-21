@@ -5,6 +5,8 @@
   - 民宿名稱 / 客戶名稱
   - 客戶最新的訊息內容(suggestions[].content)
   - 建議回覆的內容(suggestions[].reply)
+每筆建議亦帶 suggestions[].reply_token(上游事件透传的 LINE reply token;
+單次使用、會過期, 可用於 Messaging API 直接回覆客人)。
 
 LINE 传送走 config.ALERT_LINE_PYTHON/ALERT_LINE_SCRIPT(send_line_app_message.py,
 含 vLLM 截圖驗證), 收件人由 .env 的 ALERT_LINE_RECIPIENT 設定(未設定時跳過 LINE 通知)。
@@ -17,6 +19,8 @@ import json
 import os
 import subprocess
 import threading
+import urllib.error
+import urllib.request
 from datetime import datetime
 
 import config
@@ -44,6 +48,22 @@ def _decode(value):
 def _trunc(s, limit: int = _MAX_FIELD) -> str:
     s = str(s or "").strip()
     return s if len(s) <= limit else s[:limit] + "..."
+
+
+def _resolve_channel_token(hotelname: str) -> str:
+    """依民宿名取 channel access token: 精確 -> 互相包含 -> 單一键 LINE_CHANNEL_ACCESS_TOKEN。"""
+    tokens = config.LINE_CHANNEL_TOKENS or {}
+    h = str(hotelname or "").strip()
+    if h:
+        tok = str(tokens.get(h) or "").strip()
+        if tok:
+            return tok
+        for key, tok in tokens.items():
+            k = str(key or "").strip()
+            tok = str(tok or "").strip()
+            if k and tok and (k in h or h in k):
+                return tok
+    return str(config.LINE_CHANNEL_ACCESS_TOKEN or "").strip()
 
 
 def build_line_message(sug: dict) -> str:
@@ -93,15 +113,74 @@ class SuggestionReplyHandler(TopicHandler):
         pass  # 無累積狀態(背景執行緒自行收尾)
 
     def _process(self, sugs: list[dict]) -> None:
-        """逐組客人送出(跨事件由 _send_lock 序列化)。"""
-        if not config.ALERT_LINE_RECIPIENT:
-            print(f"[reply-suggest] ALERT_LINE_RECIPIENT 未設定(.env), 跳過 {len(sugs)} 組 LINE 通知。")
-            return
+        """逐組客人處理(跨事件由 _send_lock 序列化)。
+
+        Debug 模式: DEBUG_SEND_ONLY_SPECIALUSER 為真且 user_id == DEBUG_SEND_ONLY_USER_ID 時,
+        跳過管理者通知, 改用 reply token 直接回覆客人; 失敗時降級回管理者通知。
+        """
         for sug in sugs:
+            if self._try_direct_reply(sug):
+                continue
+            if not config.ALERT_LINE_RECIPIENT:
+                print("[reply-suggest] ALERT_LINE_RECIPIENT 未設定(.env), 跳過這組 LINE 通知。")
+                continue
             text = build_line_message(sug)
             print(f"[reply-suggest] LINE 通知 -> {config.ALERT_LINE_RECIPIENT}:\n{text}")
             with self._send_lock:
                 self._send_line(text)
+
+    def _try_direct_reply(self, sug: dict) -> bool:
+        """Debug 直接回覆: 條件相符且成功用 reply token 回覆客人時回 True(呼叫端跳過管理者通知)。"""
+        if not config.DEBUG_SEND_ONLY_SPECIALUSER:
+            return False
+        uid = str(sug.get("user_id") or "").strip()
+        if not uid or uid != config.DEBUG_SEND_ONLY_USER_ID:
+            return False
+        reply = str(sug.get("reply") or "").strip()
+        if not reply:
+            print("[reply-suggest] debug 直接回覆: 建議回覆為空, 降級回管理者通知")
+            return False
+        rt = str(sug.get("reply_token") or "").strip()
+        if self._reply_via_token(rt, reply, str(sug.get("hotelname") or "")):
+            print(f"[reply-suggest] debug 直接回覆 -> {uid}: 已用 reply token 回覆客人")
+            return True
+        print(f"[reply-suggest] debug 直接回覆 -> {uid}: reply token 回覆失敗, 降級回管理者通知")
+        return False
+
+    def _reply_via_token(self, reply_token: str, text: str, hotelname: str = "") -> bool:
+        """打 LINE Messaging API reply 端點回覆客人(token 依民宿名取用); 2xx 回 True。"""
+        token = _resolve_channel_token(hotelname)
+        if not token:
+            print(f"[reply-suggest] {hotelname or '(未指定民宿)'} 的 channel access token 未設定, 無法直接回覆")
+            return False
+        if not reply_token:
+            print("[reply-suggest] 無 reply_token(事件未帶或已失效), 無法直接回覆")
+            return False
+        payload = json.dumps(
+            {"replyToken": reply_token, "messages": [{"type": "text", "text": text}]},
+            ensure_ascii=False).encode("utf-8")
+        req = urllib.request.Request(
+            config.LINE_REPLY_API_URL, data=payload, method="POST",
+            headers={"Content-Type": "application/json",
+                     "Authorization": "Bearer " + token})
+        try:
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                code = getattr(resp, "status", 200)
+        except urllib.error.HTTPError as exc:
+            detail = ""
+            try:
+                detail = exc.read().decode("utf-8", "replace")[:300]
+            except Exception:
+                pass
+            print(f"[reply-suggest] reply HTTP {exc.code}: {detail}")
+            return False
+        except Exception as e:
+            print(f"[reply-suggest] reply 例外: {e}")
+            return False
+        if 200 <= code < 300:
+            return True
+        print(f"[reply-suggest] reply 非 2xx: HTTP {code}")
+        return False
 
     def _send_line(self, text: str) -> int | None:
         """LINE desktop app 傳送(send_line_app_message.py; 含 vLLM 截圖驗證)。

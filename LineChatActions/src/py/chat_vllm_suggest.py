@@ -435,13 +435,17 @@ def normalize_suggest(raw_text):
 
 def suggest_reply(chat_arg, *, classification=None, final_status=None,
                   pending_question=None, summary=None,
+                  refs=None,
                   chat_dir=DEFAULT_CHAT_DIR, rag_dir=DEFAULT_RAG_DIR,
                   base_url=DEFAULT_BASE_URL, model=DEFAULT_MODEL,
                   timeout=300.0, max_tokens=2048, temperature=0.3,
                   max_refs=3, min_score=50, agent_timeout=DEFAULT_AGENT_TIMEOUT,
                   debug_dir=DEFAULT_DEBUG_DIR, save_debug=True,
                   start_index=None, end_index=None, start=None, end=None):
-    """切片 -> 取參考文檔 -> 呼叫 vLLM -> 正規化。回傳 (結果 dict, 解析用文字, usage)。"""
+    """切片 -> 取參考文檔 -> 呼叫 vLLM -> 正規化。回傳 (結果 dict, 解析用文字, usage)。
+
+    refs: 已收集好的參考文檔清單(第一回分類後由呼叫端用 collect_references 取得);
+          給定時直接使用, 不再自行收集。None 時維持舊行為(內部收集)。"""
     chat_path = resolve_chat_path(chat_arg, chat_dir)
     chat_text, range_info = apply_message_range(
         _read_text(chat_path),
@@ -449,10 +453,11 @@ def suggest_reply(chat_arg, *, classification=None, final_status=None,
         source_name=chat_path.name,
     )
 
-    refs = collect_references(classification, rag_dir=rag_dir, max_refs=max_refs,
-                              min_score=min_score,
-                              pending_question=pending_question, summary=summary,
-                              chat_text=chat_text, agent_timeout=agent_timeout)
+    if refs is None:
+        refs = collect_references(classification, rag_dir=rag_dir, max_refs=max_refs,
+                                  min_score=min_score,
+                                  pending_question=pending_question, summary=summary,
+                                  chat_text=chat_text, agent_timeout=agent_timeout)
     messages = build_messages(build_context(chat_text, final_status, pending_question,
                                            summary, classification), refs)
 
@@ -471,6 +476,11 @@ def suggest_reply(chat_arg, *, classification=None, final_status=None,
         for r in refs
     ]
     result["reference_chars"] = sum(len(r.get("text") or "") for r in refs)
+    result["classification"] = [
+        {"category": str(c.get("category")), "score": c.get("score")}
+        for c in (classification or []) if isinstance(c, dict) and c.get("category")
+    ]
+    result["pending_question"] = pending_question
     if range_info:
         result["range"] = range_info
     result["finish_reason"] = outcome["info"].get("finish_reason")
@@ -483,6 +493,8 @@ def suggest_reply(chat_arg, *, classification=None, final_status=None,
             "model": model,
             "range": range_info,
             "references": result["references"],
+            "classification": result["classification"],
+            "pending_question": pending_question,
             "attempts": outcome["trace"],
             "usage": outcome["usage"],
             "finish_reason": outcome["info"].get("finish_reason"),

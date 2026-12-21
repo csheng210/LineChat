@@ -5,7 +5,8 @@ r"""simulate_suggestion_reply.py - SuggestionReplyHandler 假資料模擬 (不�
   .venv\Scripts\python.exe simulate_suggestion_reply.py --real   # 真送: LINE App 會被操作
 
 模擬 step3 -> step4 全鏈路:
-  events-line-message-recevied (假) -> MessageReceviedHandler (假 chat_vllm_suggest)
+  events-line-message-recevied (假) -> MessageReceviedHandler
+    (假 chat_vllm_anlaysis 第一回分類 + 假 chat_vllm_suggest 第二回建議)
     -> events-line-reply-suggest -> SuggestionReplyHandler。
 預設 LINE 传送改为擷取(模擬); --real 走 send_line_app_message.py 真送(含 vLLM 截圖驗證)。
 另驗證「收件人未設定 -> 跳過」的降級分支。
@@ -41,17 +42,35 @@ class CapturingProducer:
 
 
 class FakeSuggest:
-    """假 chat_vllm_suggest: 林小美 失敗(找不到歷史檔),  kou 回長文, 其他固定建議。"""
+    """假 chat_vllm_suggest: 林小美 失敗(找不到歷史檔), 阿寇 回長文, 其他固定建議。"""
 
-    def suggest_reply_by_person(self, hotelname, name, **kwargs):
+    def resolve_chat_path_by_person(self, hotelname, name, chat_dir=None):
         if name == "林小美":
-            return ({"ok": False, "hotelname": hotelname, "name": name,
-                     "error": "找不到對應的聊天紀錄檔"}, "", {})
+            return None
+        return Path("Z:/fake") / f"{hotelname}-{name}.json"
+
+    def collect_references(self, classification, **kwargs):
+        return [{"category": c.get("category"), "origin": "doc", "file": "ref.md", "text": "參考內容"}
+                for c in (classification or [])]
+
+    def suggest_reply(self, chat_arg, *, classification=None, refs=None,
+                      pending_question=None, **kwargs):
+        name = Path(chat_arg).stem.split("-")[-1]
         reply = f"您好 {name}, 入住 15:00 後、退房 11:00 前, 可寄放行李, 歡迎參考線上訂房!"
         if name == "阿寇":
             reply = "您好, 月底尚可訂: " + "八人三晚三房、停車與美食推薦都可安排。" * 16
         return ({"ok": True, "parse_ok": True, "reply": reply,
-                 "basis": ["過去類似問題"], "chat_file": f"{hotelname}-{name}.json"}, "", {})
+                 "basis": ["參考資料"], "source": Path(chat_arg).name}, "", {})
+
+
+class FakeAnalysis:
+    """假 chat_vllm_anlaysis: 第一回問題分類。"""
+
+    def analyze_chat_file(self, chat_arg, classification_path=None, **kwargs):
+        return ({"ok": True, "parse_ok": True,
+                 "classification": [{"category": "5. 位置與交通停車", "score": 85}],
+                 "pending_question": "怎麼過去?",
+                 "final_status": "待回覆", "summary": "摘要"}, "", {})
 
 
 # ---- 假資料: events-line-message-recevied (4 位客人, 含邊角案例) ----
@@ -81,9 +100,10 @@ def main() -> int:
     prod1 = CapturingProducer()
     mr = MessageReceviedHandler(producer=prod1, topics=[config.TOPIC_MESSAGE_OUT])
     with mock.patch.object(mrh, "_load_suggest", return_value=FakeSuggest()):
-        mr.ingest(RECEIVED_EV, config.TOPIC_MESSAGE_OUT)
-        mr._due_at = 0
-        mr.flush_due()
+        with mock.patch.object(mrh, "_load_analysis", return_value=FakeAnalysis()):
+            mr.ingest(RECEIVED_EV, config.TOPIC_MESSAGE_OUT)
+            mr._due_at = 0
+            mr.flush_due()
     if not prod1.sent:
         print("[simulate] MessageReceviedHandler 未發布 (step3 失敗)")
         return 1

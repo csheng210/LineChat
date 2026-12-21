@@ -26,8 +26,10 @@ EVENT = {
     "ok": True,
     "unreadFiles": ["藍海天晴-王小明.json", "藍海風晴-陳大.json"],
     "matches": [
-        {"hotelname": "藍海天晴", "name": "王小明", "content": "第一則", "chat_file": "a.json"},
-        {"hotelname": "藍海天晴", "name": "王小明", "content": "最新的一則", "chat_file": "a.json"},
+        {"hotelname": "藍海天晴", "name": "王小明", "content": "第一則", "chat_file": "a.json",
+         "reply_token": "rt-1"},
+        {"hotelname": "藍海天晴", "name": "王小明", "content": "最新的一則", "chat_file": "a.json",
+         "reply_token": "rt-2", "user_id": "U-wang"},
     ],
 }
 
@@ -39,6 +41,7 @@ class TestParsePairs(unittest.TestCase):
                          [("藍海天晴", "王小明"), ("藍海風晴", "陳大")])
         self.assertEqual(pairs[0]["content"], "最新的一則")
         self.assertEqual(pairs[1]["content"], "")
+        self.assertEqual(pairs[0]["reply_token"], "rt-2")
 
     def test_dedup_preserves_order(self):
         ev = dict(EVENT, unreadFiles=["藍海天晴-王小明.json", "藍海風晴-陳大.json",
@@ -50,7 +53,16 @@ class TestParsePairs(unittest.TestCase):
     def test_line_user_fallback(self):
         ev = {"unreadFiles": [], "line_user": {"hotelname": "藍海風晴", "name": "陳大"}}
         pairs = _parse_pairs(ev)
-        self.assertEqual(pairs, [{"hotelname": "藍海風晴", "name": "陳大", "content": ""}])
+        self.assertEqual(pairs, [{"hotelname": "藍海風晴", "name": "陳大", "content": "",
+                                  "reply_token": "", "user_id": ""}])
+
+    def test_line_user_fallback_reply_token_from_top_message(self):
+        ev = {"unreadFiles": [],
+              "line_user": {"hotelname": "藍海天晴", "name": "王小明", "id": "U-top"},
+              "message": {"reply_token": "rt-top"}}
+        pairs = _parse_pairs(ev)
+        self.assertEqual(pairs[0]["reply_token"], "rt-top")
+        self.assertEqual(pairs[0]["user_id"], "U-top")
 
     def test_bad_value_returns_empty(self):
         self.assertEqual(_parse_pairs(b"\xff\xfe bad"), [])
@@ -73,31 +85,58 @@ class FakeProducer:
 
 
 class FakeSuggest:
+    """假 chat_vllm_suggest: 兩回流程的第二回介面(resolve/collect/suggest_reply)。"""
+
     def __init__(self, exc=None):
         self.exc = exc
         self.calls = []
 
-    def suggest_reply_by_person(self, hotelname, name, **kwargs):
-        self.calls.append((hotelname, name))
+    def resolve_chat_path_by_person(self, hotelname, name, chat_dir=None):
+        return Path("Z:/fake") / f"{hotelname}-{name}.json"
+
+    def collect_references(self, classification, **kwargs):
+        return [{"category": c.get("category"), "origin": "doc", "text": "參考內容"}
+                for c in (classification or [])]
+
+    def suggest_reply(self, chat_arg, *, classification=None, refs=None,
+                      pending_question=None, **kwargs):
+        self.calls.append((str(chat_arg), classification, pending_question, refs))
         if self.exc:
             raise self.exc
-        return ({"ok": True, "parse_ok": True, "reply": f"回覆給{name}",
-                 "basis": ["history"], "chat_file": f"{hotelname}-{name}.json"}, "", {})
+        person = Path(chat_arg).stem.split("-")[-1]
+        return ({"ok": True, "parse_ok": True, "reply": f"回覆給{person}",
+                 "basis": ["history"], "source": Path(chat_arg).name}, "", {})
+
+
+class FakeAnalysis:
+    """假 chat_vllm_anlaysis: 第一回問題分類。"""
+
+    def analyze_chat_file(self, chat_arg, classification_path=None, **kwargs):
+        return ({"ok": True, "parse_ok": True,
+                 "classification": [{"category": "5. 位置與交通停車", "score": 85}],
+                 "pending_question": "怎麼過去?",
+                 "final_status": "待回覆", "summary": "摘要"}, "", {})
 
 
 class TestFlush(unittest.TestCase):
-    def _handler(self, suggest) -> MessageReceviedHandler:
+    _DEFAULT = object()
+
+    def _handler(self, suggest, analysis=_DEFAULT) -> MessageReceviedHandler:
         prod = FakeProducer()
         h = MessageReceviedHandler(producer=prod, topics=[config.TOPIC_MESSAGE_OUT])
         h._prod = prod
-        with mock.patch.object(mrh, "_load_suggest", return_value=suggest):
+        if analysis is self._DEFAULT:
+            analysis = FakeAnalysis()
+        with mock.patch.object(mrh, "_load_suggest", return_value=suggest), \
+             mock.patch.object(mrh, "_load_analysis", return_value=analysis):
             h.ingest(EVENT, config.TOPIC_MESSAGE_OUT)
             h._due_at = 0
             h.flush_due()
         return h
 
     def test_publish_includes_content_and_reply(self):
-        h = self._handler(FakeSuggest())
+        suggest = FakeSuggest()
+        h = self._handler(suggest)
         self.assertEqual(len(h._prod.sent), 1)
         topic, value = h._prod.sent[0]
         self.assertEqual(topic, config.TOPIC_REPLY_OUT)
@@ -109,6 +148,31 @@ class TestFlush(unittest.TestCase):
         self.assertEqual(s0["content"], "最新的一則")
         self.assertEqual(s0["reply"], "回覆給王小明")
         self.assertTrue(s0["ok"])
+        # reply_token 透传: 同客人以最後一則為準
+        self.assertEqual(s0["reply_token"], "rt-2")
+        self.assertEqual(payload["suggestions"][1]["reply_token"], "")
+        self.assertEqual(s0["user_id"], "U-wang")
+        self.assertEqual(payload["suggestions"][1]["user_id"], "")
+        # 兩回流程: 分類來自第一回, pending_question 優先用事件帶入的最新訊息
+        self.assertEqual(s0["classification"], [{"category": "5. 位置與交通停車", "score": 85}])
+        self.assertEqual(s0["pending_question"], "最新的一則")
+        # 事件 content 為空的客人: pending_question 退回第一回分析結果
+        s1 = payload["suggestions"][1]
+        self.assertEqual(s1["pending_question"], "怎麼過去?")
+        # 第二回確實收到分類 + 參考內容 + pending_question
+        chat_arg, cls, pending, refs = suggest.calls[0]
+        self.assertEqual(cls, [{"category": "5. 位置與交通停車", "score": 85}])
+        self.assertEqual(pending, "最新的一則")
+        self.assertEqual([r["category"] for r in refs], ["5. 位置與交通停車"])
+
+    def test_no_analysis_degrades_to_empty_classification(self):
+        h = self._handler(FakeSuggest(), analysis=None)
+        payload = json.loads(h._prod.sent[0][1])
+        s0 = payload["suggestions"][0]
+        self.assertTrue(s0["ok"])
+        self.assertEqual(s0["reply"], "回覆給王小明")
+        self.assertEqual(s0["classification"], [])
+        self.assertEqual(s0["pending_question"], "最新的一則")
 
     def test_suggest_exception_recorded_not_raised(self):
         h = self._handler(FakeSuggest(exc=RuntimeError("vLLM 掛了")))
@@ -122,10 +186,22 @@ class TestFlush(unittest.TestCase):
         prod = FakeProducer()
         h = MessageReceviedHandler(producer=prod, topics=[config.TOPIC_MESSAGE_OUT])
         with mock.patch.object(mrh, "_load_suggest", return_value=None):
+            with mock.patch.object(mrh, "_load_analysis", return_value=FakeAnalysis()):
+                h.ingest(EVENT, config.TOPIC_MESSAGE_OUT)
+                h._due_at = 0
+                h.flush_due()
+        self.assertEqual(prod.sent, [])
+
+    def test_load_analysis_failure_still_suggests(self):
+        prod = FakeProducer()
+        h = MessageReceviedHandler(producer=prod, topics=[config.TOPIC_MESSAGE_OUT])
+        with mock.patch.object(mrh, "_load_suggest", return_value=FakeSuggest()), \
+             mock.patch.object(mrh, "_load_analysis", return_value=None):
             h.ingest(EVENT, config.TOPIC_MESSAGE_OUT)
             h._due_at = 0
             h.flush_due()
-        self.assertEqual(prod.sent, [])
+        payload = json.loads(prod.sent[0][1])
+        self.assertEqual(payload["suggestions"][0]["classification"], [])
 
 
 if __name__ == "__main__":

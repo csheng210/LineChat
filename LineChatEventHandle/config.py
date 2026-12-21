@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import os
+import json
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -74,6 +75,38 @@ ALERT_LINE_RECIPIENT = (os.environ.get("ALERT_LINE_RECIPIENT") or "").strip()
 ALERT_PENDING_SLIP = _bool("ALERT_PENDING_SLIP", True)
 # 单次 LINE 发送(含 vLLM 截图验证)的逾时秒数。
 ALERT_LINE_TIMEOUT_S = _int("ALERT_LINE_TIMEOUT_S", 240)
+
+# ---- Debug: 特殊使用者直接回覆 (SuggestionReplyHandler) ----
+# ON 且事件 user_id == DEBUG_SEND_ONLY_USER_ID: 不傳 LINE 通知給管理者,
+# 改用 reply token 直接回覆客人(Messaging API reply); 失敗時降級回管理者通知。
+DEBUG_SEND_ONLY_SPECIALUSER = _bool("DEBUG_SEND_ONLY_SPECIALUSER", False)
+DEBUG_SEND_ONLY_USER_ID = (os.environ.get("DEBUG_SEND_ONLY_USER_ID") or "").strip()
+# LINE Messaging API channel access token(直接回覆必要; 各 LINE 官方帳號一把)。
+LINE_CHANNEL_ACCESS_TOKEN = (os.environ.get("LINE_CHANNEL_ACCESS_TOKEN") or "").strip()
+# 各民宿各自的 channel access token(JSON {民宿名: token}): 環境變數
+# LINE_CHANNEL_ACCESS_TOKENS 優先, 其次本目錄 line_channels.json(不入庫);
+# 比對採 精確 -> 互相包含(藍海天晴 <-> 澎湖民宿藍海天晴), 皆無時退回上方單一键。
+def _load_line_channel_tokens() -> dict:
+    raw = os.environ.get("LINE_CHANNEL_ACCESS_TOKENS") or ""
+    if not raw.strip():
+        side = REPO / "line_channels.json"
+        if side.is_file():
+            try:
+                raw = side.read_text(encoding="utf-8")
+            except OSError:
+                raw = ""
+    if not raw.strip():
+        return {}
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError:
+        print("[config] LINE_CHANNEL_ACCESS_TOKENS / line_channels.json 不是合法 JSON, 忽略")
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+LINE_CHANNEL_TOKENS = _load_line_channel_tokens()
+LINE_REPLY_API_URL = (os.environ.get("LINE_REPLY_API_URL") or "https://api.line.me/v2/bot/message/reply").strip()
 _repo_parent = REPO.parent
 # LineChatActions 根目錄: 開發工作區叫 LineChatActions, 部署目錄(C:\apps\LineChat)叫 actions;
 # 依候选序取第一個有 src/py 者, 可用 ACTIONS_DIR 覆蓋。
@@ -115,6 +148,8 @@ CHAT_LINE_MESSAGE_UNREAD_DIR = Path(
 )
 # chat_history 目錄(同步寫入的聊天紀錄; 未讀紀錄以 Unread=true 標記)。
 CHAT_HISTORY_DIR = DATA_DIR / "chat_history"
+# 第一回問題分類的分類 markdown 檔(與 LineChatActions 的 LINE_CHAT_CLASSIFICATION_MD 同一鍵)。
+CLASSIFICATION_MD = Path(os.environ.get("LINE_CHAT_CLASSIFICATION_MD") or (DATA_DIR / "民宿客服問題分類.md"))
 SYNC_DEBOUNCE_MS = _int("SYNC_DEBOUNCE_MS", 15000)
 SYNC_MAX_BATCH_MS = _int("SYNC_MAX_BATCH_MS", 120000)
 SYNC_DAYS = _int("SYNC_DAYS", 2)

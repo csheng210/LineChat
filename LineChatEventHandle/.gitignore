@@ -5,4 +5,6 @@ __pycache__/
 .env
 .env.local
 !.env.example
+line_channels.json
 logs/
+_*_tmp.py

@@ -176,6 +176,10 @@ class LineMessageHandler(SyncTriggerHandler):
         matches = []
         for parsed in batch:
             content = parsed["content"]
+            # LINE reply token(單次、會過期; 透传给下游建議回覆用)。
+            rt = str((((parsed.get("value") or {}).get("message")) or {}).get("reply_token") or "").strip()
+            # 客人 userId(line_user.id; 下游 debug 直接回覆的比對鍵)。
+            uid = str((((parsed.get("value") or {}).get("line_user")) or {}).get("id") or "").strip()
             hit = [rec for rec in unread if rec["last_content"] == content]
             if not hit:
                 print(f"[unread] 無相符未讀紀錄: content={content!r} (kafka 帳號={parsed['account']}/{parsed['person']})")
@@ -189,6 +193,8 @@ class LineMessageHandler(SyncTriggerHandler):
                         "name": rec["person"],
                         "content": content,
                         "chat_file": rec["fname"],
+                        "reply_token": rt,
+                        "user_id": uid,
                     })
                 except Exception as e:
                     print(f"[unread] 寫入失敗: {e}")
