@@ -54,6 +54,9 @@ TOPIC_MESSAGE_OUT = os.environ.get("KAFKA_TOPIC_MESSAGE_OUT", "events-line-messa
 TOPIC_REPLY_OUT = os.environ.get("KAFKA_TOPIC_REPLY_OUT", "events-line-reply-suggest")
 # ExpediaSync watcher 發布的 EPC 訂單事件 topic(new_booking / cancellation)。
 TOPIC_EPC_BOOKING = os.environ.get("KAFKA_TOPIC_EPC_BOOKING", "events-epc-booking")
+# EPC 告警 topics: manual_action_required(人工處理)與 watcher 運維狀態(session_expired 等)。
+TOPIC_EPC_ALERT = os.environ.get("KAFKA_TOPIC_EPC_ALERT", "events-epc-alert")
+TOPIC_EPC_WATCH_STATUS = os.environ.get("KAFKA_TOPIC_EPC_WATCH_STATUS", "events-epc-watch-status")
 KAFKA_CONNECT_TIMEOUT_MS = _int("KAFKA_CONNECT_TIMEOUT_MS", 15000)
 KAFKA_REQUEST_TIMEOUT_MS = _int("KAFKA_REQUEST_TIMEOUT_MS", 30000)
 # mainloop 每輪 consumer.poll 的逾時(毫秒): 決定主迴圈空轉間隔與 flush_due 檢查頻率。
@@ -62,6 +65,23 @@ KAFKA_SSL = _bool("KAFKA_SSL", False)
 KAFKA_SASL_MECHANISM = (os.environ.get("KAFKA_SASL_MECHANISM") or "plain").lower()
 KAFKA_SASL_USERNAME = os.environ.get("KAFKA_SASL_USERNAME") or None
 KAFKA_SASL_PASSWORD = os.environ.get("KAFKA_SASL_PASSWORD") or ""
+
+# ---- EPC 告警通知(EpcAlertHandler) ----
+# LINE 通知管理者(LINE desktop app, 走 LineChatActions 的 send_line_app_message.py)。
+ALERT_LINE_RECIPIENT = os.environ.get("ALERT_LINE_RECIPIENT", "陳建聖")
+# manual_action_required 是否同時建 mgr125 待處理需求單(人工處理工作清單)。
+ALERT_PENDING_SLIP = _bool("ALERT_PENDING_SLIP", True)
+# 单次 LINE 发送(含 vLLM 截图验证)的逾时秒数。
+ALERT_LINE_TIMEOUT_S = _int("ALERT_LINE_TIMEOUT_S", 240)
+_repo_parent = REPO.parent
+ALERT_LINE_PYTHON = os.environ.get("ALERT_LINE_PYTHON") or str(
+    _repo_parent / "LineChatActions" / ".venv" / "Scripts" / "python.exe")
+ALERT_LINE_SCRIPT = os.environ.get("ALERT_LINE_SCRIPT") or str(
+    _repo_parent / "LineChatActions" / "src" / "py" / "send_line_app_message.py")
+ALERT_MGR_PYTHON = os.environ.get("ALERT_MGR_PYTHON") or str(
+    _repo_parent / "ExpediaSync" / ".venv" / "Scripts" / "python.exe")
+ALERT_MGR_INSERT_SCRIPT = os.environ.get("ALERT_MGR_INSERT_SCRIPT") or str(
+    _repo_parent / "ExpediaSync" / "scripts" / "mgr_demand_insert.py")
 
 # ---- 觸發 LineChatActions 的同步 ----
 ACTIONS_BASE_URL = (os.environ.get("ACTIONS_BASE_URL", "http://127.0.0.1:8202")).rstrip("/")

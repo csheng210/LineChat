@@ -71,7 +71,7 @@ class TestCheckCancelState(unittest.TestCase):
         for d in ("2027-02-17", "2027-02-18"):
             for pdid in (51, 52):
                 rows.append({"CPID": 2, "CPName": "藍海天晴", "PDID": pdid,
-                             "PDName": f"房{pdid}", "Date": f"{d}T00:00:00",
+                             "PDName": f"房{pdid}二人房", "Date": f"{d}T00:00:00",
                              "PdCount": 1, "NowPdCount": 0, "NowQueueCount": 0})
         with mock.patch.object(mqr, "fetch_free_rooms", return_value=rows):
             state = cb.check_cancel_state(EV, "auto", 1, 1)

@@ -28,6 +28,7 @@ Python API (未來包 Web API):
 import argparse
 import datetime
 import json
+import time
 import sys
 
 from playwright.sync_api import sync_playwright
@@ -54,8 +55,8 @@ FETCH_JS = """async (args) => {
 }"""
 
 
-def _room_catalog(pg, htid: str) -> dict:
-    """開 ratesAndAvail 頁取得 base body, 回傳 {roomTypeId(str): name}。"""
+def _room_catalog(pg, htid: str) -> tuple[dict, dict]:
+    """開 ratesAndAvail 頁取得 base body, 回傳 ({roomTypeId(str): name}, base)。"""
     pg.goto(RATES_AVAIL_URL.format(htid=htid), wait_until="domcontentloaded", timeout=90_000)
     base = capture_base_body(pg, htid)
     summary = (base.get("roomAndRatePlanSummaryModel") or {}).get("roomTypeSummary", [])
@@ -119,7 +120,9 @@ def _read_current(pg, htid: str, base: dict, start: str, end: str) -> dict:
         for rid, room in room_map.items():
             for d, info in ((room or {}).get("inventoryDateMap") or {}).items():
                 im = (info or {}).get("inventoryInformationModel") or {}
-                cur[(str(rid), d)] = {"open": im.get("sellState") == "FreeSell",
+                # sellState 實測值: NormalSell/FreeSell = 開; StopSell 等 = 關
+                state = im.get("sellState")
+                cur[(str(rid), d)] = {"open": state in ("FreeSell", "NormalSell"),
                                       "inv": im.get("inventoryAvailable")}
     return cur
 
@@ -177,7 +180,8 @@ def multi_set_room_avail(changes: list, start: str, end: str, dry_run: bool = Fa
                         screenshot(pg, f"set-fail-{htid}")
                         out["results"].append(rec)
                         continue
-                    # 驗證: 重讀 model 比對
+                    # 驗證: 重讀 model 比對 (等 EPC 狀態落地, 避免快取延遲誤判)
+                    time.sleep(3)
                     cur = _read_current(pg, htid, base, start, end)
                     dates = []
                     cur_d = d0

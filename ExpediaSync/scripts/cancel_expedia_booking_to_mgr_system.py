@@ -70,7 +70,7 @@ def check_cancel_state(ev: dict, cpid: str, pdtypeid: int, room_match: int) -> d
                 raise SystemExit(f"錯誤: MGR_TOKEN 無效/過期: {exc}")
             except mqr.FreeRoomError as exc:
                 raise SystemExit(f"錯誤: 查詢 {date} 空房失敗: {exc}")
-            scoped = _scope_rows(_filter_date(rows, date), ev, room_match)
+            scoped = _scope_rows(_filter_date(rows, date), ev, room_match, cpid)
         occupied = sum(1 for r in scoped if _occupied_count(r) > 0)
         nights.append({"date": date, "rooms": len(scoped),
                        "occupied": occupied, "free": len(scoped) - occupied})

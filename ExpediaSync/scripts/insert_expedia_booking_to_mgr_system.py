@@ -13,8 +13,13 @@
 
 範圍比對:
   - 民宿: 事件的 property 比對資料列的 CPName (比不到退回全部公司)。
-  - 房型: 事件的 room 與 PDName 雙向子字串比對 (EPC 多英文/mgr 多中文,
-    比不到退回該民宿全部房型)。--room-match 0 可关闭比對。
+  - 房型: 事件的 room 與 PDName 雙向子字串比對; 子字串比不到時用「房型關鍵字」
+    對應: EPC 名含 四人/quad -> mgr 四人房; 含 二人/兩人/双人/double ->
+    mgr 二人/兩人/双人房。關鍵字也比不到 -> 轉人工處理 (不退回其他房型誤接);
+    事件房名無關鍵字時退回該民宿全部房型。--room-match 0 可关闭比對。
+    飛樂米 (cpid=105) 一律排除保留房 (北冰洋四人房/印度洋双人房/天空藍双人房)。
+  - 多夜連續住: 候選房型必須「同一間 PDID 每一夜都可訂」才算有連續空房,
+    不能連續住 -> 超賣人工處理。
 
 事件來源: expedia_booking_watcher.py 發布到 Kafka events-epc-booking 的內容, 例:
   {"event":"new_booking","htid":"21192239","property":"藍海天晴",
@@ -53,6 +58,86 @@ try:
     }
 except ValueError:
     HTID_CPIDS = {"21192239": "2", "21192356": "1", "35574540": "105"}
+
+# ---- 飛樂米保留房 + 房型關鍵字比對 ----
+# 保留房為管理者使用, 不對外販售: 不納入 EPC 訂單候選 (cpid=105)。
+FEILEMI_CPIDS = {"105"}
+FEILEMI_RESERVED = {"北冰洋四人房", "印度洋双人房", "天空藍双人房"}
+
+
+def _canon_name(s: str) -> str:
+    """房型名稱正規化 (與 sync_rooms_from_mgr_to_expedia 一致):
+    去空白/大小寫, 繁簡统一, 二人/兩人 -> 双人, 去掉陽台。"""
+    t = "".join((s or "").split()).lower()
+    t = t.replace(chr(0x96d9), chr(0x53cc)).replace(chr(0x81fa), chr(0x53f0))
+    for a in ("二人", "兩人", "貳人"):
+        t = t.replace(a, chr(0x53cc) + "人")
+    return t.replace("陽台", "")
+
+
+FEILEMI_RESERVED_CANON = frozenset(_canon_name(x) for x in FEILEMI_RESERVED)
+
+
+def _room_type_keyword(room_name: str) -> str | None:
+    """EPC 房名 -> 房型關鍵字: 四人/二人; 判不出回 None。
+
+    canon 正規化後 (雙/双 統一為 双, 二人/兩人 -> 双人):
+    四人: 含 四人 / quad (quad~quadruple); 二人: 含 双人 / double。
+    """
+    t = _canon_name(room_name)
+    if "四人" in t or "quad" in t:
+        return "四人"
+    if "双人" in t or "double" in t:
+        return "二人"
+    return None
+
+
+def _pd_matches_type(pdname: str, kw: str) -> bool:
+    """mgr 房名是否屬 四人/二人 房型 (canon 正規化, 兼顧 雙/双 與 二人/兩人 變體)。"""
+    t = _canon_name(pdname)
+    if kw == "四人":
+        return "四人" in t
+    return "双人" in t
+
+
+# ---- Kafka 告警 (manual_action_required -> events-epc-alert, EpcAlertHandler 消費) ----
+def _build_alert_payload(ev: dict, kind: str, detail: list[str] | None) -> dict:
+    """manual_action_required 告警 payload (純函數, 供測試)。"""
+    return {
+        "event": "manual_action_required",
+        "source": "insert_expedia_booking_to_mgr_system",
+        "kind": kind,  # overbooking / room_type_unmatched / insert_failed
+        "htid": str(ev.get("htid") or ""),
+        "property": str(ev.get("property") or ""),
+        "confirmation_number": str(ev.get("confirmation_number") or ""),
+        "guest": str(ev.get("guest") or ""),
+        "checkin": str(ev.get("checkin") or ""),
+        "checkout": str(ev.get("checkout") or ""),
+        "room": str(ev.get("room") or ""),
+        "detail": list(detail or []),
+        "detected_at": _dt.datetime.now().astimezone().isoformat(timespec="seconds"),
+    }
+
+
+def emit_manual_alert(ev: dict, kind: str, detail: list[str] | None = None) -> None:
+    """Best-effort 發 manual_action_required 告警到 events-epc-alert
+    (EpcAlertHandler 消費 -> LINE 通知管理者 + mgr 待處理需求單)。
+    Kafka 失敗只警告, 不影響主流程。"""
+    payload = _build_alert_payload(ev, kind, detail)
+    topic = _os.environ.get("KAFKA_TOPIC_EPC_ALERT", "events-epc-alert")
+    try:
+        from kafka import KafkaProducer  # pyright: ignore[reportMissingModuleSource]
+        brokers = [b.strip() for b in (_os.environ.get("KAFKA_BROKERS") or "192.168.1.83:29092").split(",") if b.strip()]
+        p = KafkaProducer(
+            bootstrap_servers=brokers,
+            value_serializer=lambda v: json.dumps(v, ensure_ascii=False).encode("utf-8"),
+        )
+        md = p.send(topic, key=(payload["confirmation_number"] or "alert").encode("utf-8"),
+                    value=payload).get(timeout=15)
+        p.close()
+        print(f"[alert] 已發 {topic} (p{md.partition}@{md.offset}) kind={kind}")
+    except Exception as exc:
+        print(f"[alert] Kafka 告警發送失敗 (不影響主流程): {exc}", file=sys.stderr)
 
 
 def load_event(args) -> dict:
@@ -99,16 +184,41 @@ def _filter_date(rows: list[dict], date: str) -> list[dict]:
     return [r for r in rows if not str(r.get("Date") or "") or str(r["Date"])[:10] == date]
 
 
-def _scope_rows(rows: list[dict], ev: dict, room_match: int) -> list[dict]:
-    """依事件篩選範圍: 先民宿 (property ~ CPName), 再房型 (room ~ PDName)。比不到退回上一層全部。"""
+def _scope_rows(rows: list[dict], ev: dict, room_match: int, cpid: str = "",
+                note: list[str] | None = None) -> list[dict]:
+    """依事件篩選範圍: 先民宿 (property ~ CPName), 再房型 (room ~ PDName)。
+
+    房型比對順序: 雙向子字串 -> 房型關鍵字 (四人/quad, 二人/兩人/双人/double)
+    -> 關鍵字也比不到時回空集合 (轉人工處理, 不退回其他房型誤接);
+    事件房名無關鍵字時退回該民宿全部房型。
+    飛樂米 (cpid 在 FEILEMI_CPIDS) 排除保留房。note 給定時附加比對軌跡。
+    """
     if rows and ev.get("property"):
         by_cp = [r for r in rows if _norm(ev["property"]) in _norm(r.get("CPName", "")) or _norm(r.get("CPName", "")) in _norm(ev["property"])]
         if by_cp:
             rows = by_cp
+    if str(cpid) in FEILEMI_CPIDS:
+        rows = [r for r in rows
+                if _canon_name(str(r.get("PDName") or "")) not in FEILEMI_RESERVED_CANON]
     if room_match and rows and ev.get("room"):
         by_pd = [r for r in rows if _norm(ev["room"]) in _norm(r.get("PDName", "")) or _norm(r.get("PDName", "")) in _norm(ev["room"])]
         if by_pd:
             rows = by_pd
+        else:
+            kw = _room_type_keyword(str(ev.get("room") or ""))
+            room = str(ev.get("room") or "")
+            if kw is None:
+                pass  # 無關鍵字: 退回全部房型 (原行為)
+            else:
+                by_kw = [r for r in rows if _pd_matches_type(str(r.get("PDName") or ""), kw)]
+                if by_kw:
+                    if note is not None:
+                        note.append(f"房型比對: EPC '{room}' -> '{kw}' 關鍵字, mgr 候選 {len(by_kw)} 間")
+                    rows = by_kw
+                else:
+                    if note is not None:
+                        note.append(f"房型比對: EPC '{room}' -> '{kw}' 關鍵字, mgr 端無對應房型, 轉人工處理")
+                    rows = []
     return rows
 
 
@@ -126,7 +236,7 @@ def _resolve_cpid(ev: dict, cpid_arg: str, pdtypeid: int, token: str,
     """
     if cpid_arg and cpid_arg.lower() != "auto":
         rows = mqr.fetch_free_rooms(pdtypeid=pdtypeid, inner=1, cpid=cpid_arg, dtstart=first_date, token=token)
-        return cpid_arg, rows, _scope_rows(rows, ev, 1)
+        return cpid_arg, rows, _scope_rows(rows, ev, 1, cpid_arg)
     # auto: (1) htid 對照表優先 (每則事件必帶單一 htid, 最確定)
     import os
     htid = str(ev.get("htid") or "").strip()
@@ -139,7 +249,7 @@ def _resolve_cpid(ev: dict, cpid_arg: str, pdtypeid: int, token: str,
         except mqr.FreeRoomError as exc:
             print(f"[提示] htid={htid} 對照到 cpid={mapped} 但查詢失敗 ({exc}), 改走名稱比對。")
         else:
-            return mapped, rows, _scope_rows(rows, ev, 1)
+            return mapped, rows, _scope_rows(rows, ev, 1, mapped)
     # (2) fallback: property 名稱比對候選清單
     candidates = [c.strip() for c in (os.environ.get("MGR_CPIDS") or "1,2,105").split(",") if c.strip()]
     first = None
@@ -152,12 +262,12 @@ def _resolve_cpid(ev: dict, cpid_arg: str, pdtypeid: int, token: str,
         cps = {str(x) for x in (r.get("CPName") for r in scoped_cp) if x}
         prop = str(ev.get("property") or "")
         if prop and cps and any(_norm(prop) in _norm(x) or _norm(x) in _norm(prop) for x in cps):
-            return c, rows, _scope_rows(rows, ev, 1)
+            return c, rows, _scope_rows(rows, ev, 1, c)
         if first is None and rows:
             first = (c, rows)
     if first:
         print(f"[提示] property '{ev.get('property')}' 比不到任何公司 CPName, 改用 {first[0]}。")
-        return first[0], first[1], _scope_rows(first[1], ev, 1)
+        return first[0], first[1], _scope_rows(first[1], ev, 1, first[0])
     raise SystemExit(f"錯誤: 候選公司 {candidates} 都查無 '{first_date}' 空房資料。")
 
 
@@ -203,7 +313,8 @@ def check_availability(ev: dict, cpid: str, pdtypeid: int, room_match: int) -> d
     except mqr.AuthError as exc:
         raise SystemExit(f"錯誤: MGR_TOKEN 無效/過期: {exc}")
     print(f"  公司: cpid={cpid}")
-    scoped0 = _filter_date(scoped0, dates[0])
+    scope_note: list[str] = []
+    scoped0 = _scope_rows(_filter_date(rows0, dates[0]), ev, room_match, cpid, scope_note)
     nights_avail = [{"date": dates[0], "rows": len(scoped0), "available": _night_available(scoped0)}]
     for date in dates[1:]:
         try:
@@ -212,10 +323,12 @@ def check_availability(ev: dict, cpid: str, pdtypeid: int, room_match: int) -> d
             raise SystemExit(f"錯誤: MGR_TOKEN 無效/過期: {exc}")
         except mqr.FreeRoomError as exc:
             raise SystemExit(f"錯誤: 查詢 {date} 空房失敗: {exc}")
-        scoped = _scope_rows(rows, ev, room_match)
+        # fetch 回傳約 7 天窗口 -> 先筛日期再 scope (否則其他夜的列混入本夜判定)
+        scoped = _scope_rows(_filter_date(rows, date), ev, room_match, cpid, scope_note)
         nights_avail.append({"date": date, "rows": len(scoped), "available": _night_available(scoped)})
     result = consecutive_check(nights_avail)
     result["cpid"] = cpid
+    result["scope_notes"] = list(dict.fromkeys(scope_note))
     result["nights_detail"] = [
         {"date": n["date"], "rooms": n["rows"], "available": len(n["available"])} for n in nights_avail
     ]
@@ -292,6 +405,9 @@ def mgr_insert_overbooking(ev: dict, av: dict) -> None:
     print("系統已經沒有空房, 超賣, 需要人工處理")
     print(f"  確認號: {ev.get('confirmation_number', '?')} | 民宿: {ev.get('htid', '?')} {ev.get('property', '')}")
     print(f"  客人: {ev.get('guest', '')} | {ev.get('checkin')} ~ {ev.get('checkout')} | 房型: {ev.get('room', '')}")
+    for n in av.get("scope_notes") or []:
+        if "人工處理" in n:
+            print(f"  原因: {n}")
     for n in av["nights_detail"]:
         flag = "有空房" if n["available"] else "客滿"
         print(f"  - {n['date']}: {flag} (候選 {n['rooms']} 種, 可訂 {n['available']} 種)")
@@ -319,11 +435,27 @@ def main(argv: list[str] | None = None) -> int:
 
     print(f"[1/2] 查詢 mgr125 空房 (cpid={args.cpid}, {ev.get('checkin')} ~ {ev.get('checkout')}) ...")
     av = check_availability(ev, args.cpid, args.pdtypeid, args.room_match)
+    for n in av.get("scope_notes") or []:
+        print(f"  [比對] {n}")
     if av["all_available"]:
         print(f"[2/2] 有連續空房 ({len(av['common'])} 種房型每晚皆可訂):")
-        return mgr_insert_newbooking(ev, av, dry_run=args.dry_run)
+        rc = mgr_insert_newbooking(ev, av, dry_run=args.dry_run)
+        if rc != 0 and not args.dry_run:
+            emit_manual_alert(ev, "insert_failed", [f"mgr_demand_insert rc={rc} (建單失敗,  see [epc-insert] log)"])
+        return rc
     print("[2/2] 無連續空房:")
     mgr_insert_overbooking(ev, av)
+    if not args.dry_run:
+        notes = av.get("scope_notes") or []
+        kind = "room_type_unmatched" if any("人工處理" in n for n in notes) else "overbooking"
+        nights = av.get("nights_detail") or []
+        detail = [f"{n['date']}: {'有空房' if n['available'] else '客滿'} (候選 {n['rooms']} 種, 可訂 {n['available']} 種)"
+                  for n in nights]
+        if not any(n["available"] for n in nights):
+            detail.append("原因: 預定期間内有夜晚完全無空房。")
+        else:
+            detail.append("原因: 各夜雖有空房, 但無「同一間房」可連續住满整個期間 (交集為空)。")
+        emit_manual_alert(ev, kind, detail)
     return 0
 
 

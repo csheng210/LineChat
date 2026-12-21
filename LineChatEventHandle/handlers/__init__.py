@@ -16,6 +16,7 @@ from handlers.sync_handler import SyncTopicHandler
 from handlers.line_message_handler import LineMessageHandler
 from handlers.message_recevied_handler import MessageReceviedHandler
 from handlers.expedia_handler import ExpediaHandler
+from handlers.epc_alert_handler import EpcAlertHandler
 
 
 def build_handlers(producer) -> list[TopicHandler]:
@@ -29,5 +30,7 @@ def build_handlers(producer) -> list[TopicHandler]:
         MessageReceviedHandler(producer, topics=[config.TOPIC_MESSAGE_OUT]),
         # events-epc-booking: EPC 訂單事件(新訂單/取消), 目前只打印紀錄
         ExpediaHandler(producer, topics=[config.TOPIC_EPC_BOOKING]),
+        # events-epc-alert + events-epc-watch-status: EPC 告警 -> LINE 通知管理者 + mgr 待處理需求單
+        EpcAlertHandler(producer, topics=[config.TOPIC_EPC_ALERT, config.TOPIC_EPC_WATCH_STATUS]),
         # 未來新增(獨立觸發): NewTopicHandler(producer, topics=[config.TOPIC_XXX]),
     ]

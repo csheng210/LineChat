@@ -26,6 +26,9 @@
   python scripts/mgr_query_room_state.py --cpid 2 --dtstart 2027-02-17
 
   --source "Expedia" (預設) 寫入備註 "[同業訂購] Expedia"; --dry-run 只印計畫不送出。
+
+  # 待處理需求單 (只建單+聯絡人, 不排住房; EPC 告警工作清單用)
+  python scripts/mgr_demand_insert.py --property 藍海天晴 --name 王小明 --tel 0912345678 --no-rooms
 """
 from __future__ import annotations
 
@@ -175,11 +178,13 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--outerbuy", type=int, default=None,
                    help="同業訂購編號 (預設依 --source 名稱查 OUTERBUY_BY_NAME, 如 Expedia=102)")
     p.add_argument("--memo", default="", help="額外備註")
+    p.add_argument("--no-rooms", action="store_true",
+                   help="只建需求單+聯絡人, 不排住房 (待處理/人工處理工作清單)")
     p.add_argument("--dry-run", action="store_true", help="只印計畫, 不建單")
     args = p.parse_args(argv)
 
     cpid = resolve_cpid(args)
-    rooms = parse_rooms(args)
+    rooms = [] if args.no_rooms else parse_rooms(args)
     memo = f"[同業訂購] {args.source}" + (f" {args.memo}" if args.memo else "")
     outerbuy = args.outerbuy
     if outerbuy is None:
@@ -190,7 +195,7 @@ def main(argv: list[str] | None = None) -> int:
     prop_name = next((n for n, c in CPID_BY_NAME.items() if c == cpid), cpid)
 
     print(f"[1/5] 需求單: 代表公司={prop_name} (cpid={cpid}) | {args.name} / {args.tel}")
-    print(f"      住房: {', '.join(f'{d} PDID={p} x{q}' for d, p, q in rooms)}")
+    print(f"      住房: {', '.join(f'{d} PDID={p} x{q}' for d, p, q in rooms) or '無 (待處理單)'}")
     print(f"      大人{args.adults} 小孩{args.children} 嬰兒{args.babies} | 同業訂購: {args.source} (OuterBuy={outerbuy}) | 備註: {memo}")
     if args.dry_run:
         print("[dry-run] 不送出。")
@@ -235,7 +240,11 @@ def main(argv: list[str] | None = None) -> int:
             raise DemandError(f"contactupdate 失敗: {r.status_code} {r.text[:120]!r}")
         print(f"[4/5] 聯絡人: {args.name} / {args.tel} 已更新。")
 
-        # 5) 住房訂房
+        # 5) 住房訂房 (--no-rooms: 待處理單, 不排住房)
+        if not rooms:
+            print("[5/5] 住房訂房: 跳過 (--no-rooms, 待處理/人工處理工作清單)")
+            print(f"完成: DMID={dmid} -> {BASE}/demand/item/{dmid}")
+            return 0
         pds = build_pds(session, tok, cpid, rooms, outerbuy=outerbuy)
         r = session.post(f"{BASE}/demand/roombookingsub",
                          data={"dmid": dmid, "pds": json.dumps(pds, ensure_ascii=False)},

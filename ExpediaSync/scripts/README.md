@@ -71,7 +71,11 @@ Session 容錯: 每次成功執行自動把最新 cookie 存回 `state/epc-cooki
   server 要求非空), 同業訂購=Expedia (備註 `[同業訂購] Expedia EPC確認號 xxx`);
   房型自動挑連續空房交集內「每晚可訂數最多」的一間, 逐夜訂房。
   `--dry-run` 只演練不建單; 建單失敗回 rc=2 (已在同一 session 自動回收)。
-- 無連續空房 -> `mgr_insert_overbooking()` (打印「系統已經沒有空房, 超賣, 需要人工處理」)
+- 無連續空房 -> `mgr_insert_overbooking()` (打印「系統已經沒有空房, 超賣, 需要人工處理」),
+  並 best-effort 發 `manual_action_required` 告警到 Kafka `events-epc-alert`
+  (kind=`overbooking` / `room_type_unmatched`; `--dry-run` 不發), 由 LineChatEventHandle
+  的 EpcAlertHandler 消費 -> LINE 通知管理者 + 建 mgr 待處理需求單。
+  建單失敗 (rc!=0) 另發 kind=`insert_failed`。
 
 ```powershell
 # 事件檔 / stdin / 字串 三種輸入皆可
@@ -83,12 +87,58 @@ type event.json | .venv\Scripts\python.exe scripts\insert_expedia_booking_to_mgr
 ```
 
 範圍比對: 民宿 (property ~ CPName, 決定 cpid) 與房型 (room ~ PDName) 皆採雙向
-子字串比對, 比不到時退回上一層全部。`MGR_TOKEN` 需在環境變數 (User 層級) 或 `.env`。
+子字串比對; 子字串比不到時改用「房型關鍵字」對應 — EPC 名含 四人/quad ->
+mgr 四人房, 含 二人/兩人/双人/double -> mgr 二人/兩人/双人房 (「Standard Double
+Room」這類 EPC 通用房名即由此對應); 關鍵字也比不到 -> 轉人工處理, 不退回其他
+房型誤接; 房名無關鍵字 (如 suite) 時才退回全部房型。飛樂米 (cpid=105) 一律
+排除保留房 (北冰洋四人房/印度洋双人房/天空藍双人房)。多夜住宿需「同一間 PDID
+每晚可訂」, 不能連續住 -> 超賣人工處理。`MGR_TOKEN` 需在環境變數 (User 層級) 或 `.env`。
 
-測試 (33 case, mock 空房查詢不打網路; 含 MGR_TOKEN 時多跑一組實際查詢):
+測試 (46 case, mock 空房查詢不打網路; 含 MGR_TOKEN 時多跑一組實際查詢):
 
 ```powershell
 .venv\Scripts\python.exe -m unittest discover -s tests -v   # 在 ExpediaSync 目錄
+```
+
+
+## EPC 告警 (manual_action_required -> events-epc-alert)
+
+需要人工處理的 EPC 訂單事件會發告警到 `events-epc-alert` (`.env` 的
+`KAFKA_TOPIC_EPC_ALERT`, 預設 `events-epc-alert`), 由 LineChatEventHandle 的
+`EpcAlertHandler` 消費, 做兩件事:
+
+1. **LINE 通知管理者** (LINE desktop app, `send_line_app_message.py`, 預設收件人
+   `ALERT_LINE_RECIPIENT=陳建聖`)。
+2. **建 mgr125 待處理需求單** (`mgr_demand_insert.py --no-rooms`, 可用
+   `ALERT_PENDING_SLIP=0` 關閉): 備註含 `[同業訂購] Expedia` + `EPC確認號 xxx` +
+   原因, 之後可用 `/demand/listkeyword?keyword=EPC{確認號}` 搜成工作清單。
+
+告警來源與 kind:
+
+| 來源 | kind | 情境 |
+| --- | --- | --- |
+| insert 腳本 | `overbooking` | 無連續空房 (超賣) |
+| insert 腳本 | `room_type_unmatched` | EPC 房名在 mgr 比不到對應房型 |
+| insert 腳本 | `insert_failed` | mgr_demand_insert 建單失敗 |
+| ExpediaHandler | `insert_failed` / `delete_failed` / `script_timeout` | 接入/釋房腳本失敗或逾時 |
+
+payload 例:
+
+```json
+{"event": "manual_action_required", "source": "insert_expedia_booking_to_mgr_system",
+ "kind": "overbooking", "htid": "21192239", "property": "藍海天晴",
+ "confirmation_number": "2625677105", "guest": "建聖 陳",
+ "checkin": "2027-02-17", "checkout": "2027-02-19", "room": "Standard Double Room",
+ "detail": ["2027-02-17: 客滿 (候選 3 種, 可訂 0 種)", "..."], "detected_at": "..."}
+```
+
+`events-epc-watch-status` (watcher 運維: `session_expired` / `watch_error`) 也由同一個
+handler 消費, 只發 LINE 通知 (不建單)。查看訊息:
+
+```powershell
+# 在 LineChatEventHandle 目錄
+.\.venv\Scripts\python.exe kafka_peek.py events-epc-alert 5
+.\.venv\Scripts\python.exe kafka_peek.py events-epc-watch-status 5
 ```
 
 
@@ -242,6 +292,10 @@ result = query_room_state("21192239", "2026-12-20", "2026-12-26")
 # 逐夜指定不同房型
 .venv\Scripts\python.exe scripts\mgr_demand_insert.py --cpid 2 `
   --rooms 2027-02-17:53 2027-02-18:55:2 --name 王小明 --tel 0912345678
+
+# 待處理需求單 (只建單+聯絡人, 不排住房; EPC 告警工作清單用)
+.venv\Scripts\python.exe scripts\mgr_demand_insert.py --property 藍海天晴 `
+  --name 王小明 --tel 0912345678 --no-rooms
 ```
 
 - 民宿對應 cpid: 0=遊澎湖, 1=藍海風晴, 2=藍海天晴, 105=飛樂米 (亦可 `--property` 名稱)。
@@ -303,6 +357,36 @@ type event.json | .venv\Scripts\python.exe scripts\cancel_expedia_booking_to_mgr
 注意: 刪除跨 session 的需求單 (`/demand/itemdelete`) 不可靠, 本腳本只刪房間列、
 需求單本身**保留不刪** (故意: 單內備註即訂單從建單到取消的完整軌跡, 供追溯)。
 
+## mgr 房間狀況 -> EPC 庫存同步 (sync_rooms_from_mgr_to_expedia.py)
+
+防超賣雙向同步, 兩種模式:
+
+**A) 一般民宿 (逐間開/關房)**: 逐日查 mgr125 空房, `NowPdCount <= 0` (客滿) 的房型
+即在 mgr 系統已被訂走, 需在 EPC 端關房 (closed=true); 反向: mgr 有可訂空房但
+EPC 目前為關房 -> 開回 (state=1, 庫存不動)。
+
+**B) 飛樂米 (htid=35574540, 數量同步)**: EPC 只掛兩種房型 (二人房上限 3 間、四人房
+上限 4 間); mgr 端 17 間各自獨立命名, 其中保留房 (北冰洋四人房/印度洋双人房/
+天空藍双人房, 管理者使用不對外販售) 不納入計算。逐日算可販數量 (NowPdCount>0 且非保留):
+可販 >= 上限 -> EPC 庫存設上限; 可販 < 上限 -> EPC 庫存 = 可販數 (qty 同步, 狀態不動)。
+
+1. `mgr_query_room_state.fetch_free_rooms` 逐日查 (htid -> cpid 對照表, 單日 500 自動重試)
+2. 比對 EPC 房型目錄 (ratesAndAvail 頁 roomTypeSummary): 正規化 + 繁簡/二人~双人同義替換
+   + 雙向子字串; 比不到的房型列警告並跳過 (需人工), 不誤關其他房
+3. 同一房型連續客滿夜合成區間, 同區間多房型合併, 用 inventories API 關房
+   (`closed=true`, 數量不動; 沿用 expedia_multi_set_room_avail 的 payload/驗證邏輯)
+4. 關房後重讀 inventory model 驗證 closed 狀態
+
+```powershell
+# 全部民宿, 指定區間 (含); --dry-run 只印計劃/payload; --yes 免確認; --headless 排程用
+.venv\Scripts\python.exe scripts\sync_rooms_from_mgr_to_expedia.py --from 2027-02-01 --to 2027-02-28
+.venv\Scripts\python.exe scripts\sync_rooms_from_mgr_to_expedia.py --htid 21192239 --from ... --to ... --dry-run
+# exit code: 0 全部完成; 2 有 POST 失敗/驗證不符/房型比對不到
+```
+
+注意: 只做 mgr -> EPC 單向同步; EPC 端異動 -> mgr 反向不在範圍
+(新單/取消由 watcher + insert/delete 腳本處理)。排程化 (類似 EPCBookingWatcher) 可之後再加。
+
 ## 檔案
 
 - `epc_common.py` - 共用 session/登入/API helper
@@ -315,5 +399,6 @@ type event.json | .venv\Scripts\python.exe scripts\cancel_expedia_booking_to_mgr
 - `insert_expedia_booking_to_mgr_system.py` - EPC 新訂單 -> 連續空房判定 -> 建需求單 (整合 mgr_demand_insert)
 - `cancel_expedia_booking_to_mgr_system.py` - EPC 取消訂單 -> 佔用判定 -> 取消處理/已釋出
 - `mgr_demand_delete_rooms.py` - EPC 取消訂單 -> 關鍵字搜需求單 -> 備註記錄 -> 逐夜刪除房間列
+- `sync_rooms_from_mgr_to_expedia.py` - mgr 房間狀況 -> EPC 庫存同步 (一般=逐間關房; 飛樂米=數量同步, 防超賣)
 - `expedia_multi_set_room_avail.py` - 大量更新供應情況 (開關房 + 庫存數量)
 - `expedia_multi_set_room_price.py` - 大量更新房價和限制 (指定星期幾設定房價)

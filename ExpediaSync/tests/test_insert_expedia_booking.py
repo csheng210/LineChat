@@ -86,9 +86,18 @@ class TestScopeRows(unittest.TestCase):
         out = ins._scope_rows(self.ROWS, {"property": "藍海天晴", "room": "風車"}, 1)
         self.assertEqual([r["PDID"] for r in out], [55])
 
-    def test_room_no_match_fallback(self):
-        # EPC 英文名比不到中文 PDName -> 退回民宿全部房型
+    def test_room_keyword_double_maps_two_person(self):
+        # EPC 英文名比不到中文 PDName -> double 關鍵字對應 mgr 二人房
         out = ins._scope_rows(self.ROWS, {"property": "藍海天晴", "room": "Standard Double Room"}, 1)
+        self.assertEqual({r["PDID"] for r in out}, {51})
+
+    def test_room_keyword_quad_maps_four_person(self):
+        out = ins._scope_rows(self.ROWS, {"property": "藍海天晴", "room": "豪華四人房, 多張床, 非吸煙房, 部分海景"}, 1)
+        self.assertEqual({r["PDID"] for r in out}, {55})
+
+    def test_room_no_keyword_falls_back_all(self):
+        # 無关键字 (suite) -> 退回民宿全部房型 (原行為)
+        out = ins._scope_rows(self.ROWS, {"property": "藍海天晴", "room": "Suite"}, 1)
         self.assertEqual({r["PDID"] for r in out}, {51, 55})
 
     def test_room_match_off(self):
@@ -148,10 +157,38 @@ class TestCheckAvailabilityMocked(unittest.TestCase):
         }
         with mock.patch.object(mqr, "fetch_free_rooms", _fake_fetch(table, calls)):
             av = ins.check_availability(dict(EV), "auto", 1, 1)
-        self.assertTrue(av["all_available"])
-        self.assertEqual(set(av["common"]), {"55"})  # 只有 55 兩晚都空
+        # EV room="Standard Double Room" -> double 關鍵字 -> 只以二人房 (51) 為候選;
+        # 51 第二夜客滿 -> 無連續空房 -> 超賣人工處理 (不再退回誤接風車四人房)
+        self.assertFalse(av["all_available"])
         # htid 21192239 -> 對照表 cpid=2
         self.assertEqual({c for c, _ in calls}, {"2"})
+
+    def test_window_rows_date_filtered(self):
+        # fetch 回傳 7 天窗口時, 各夜只計該日期的列 (不混入其他夜)
+        ev2 = dict(EV, room="Suite", checkin="2027-02-17", checkout="2027-02-19")
+        win = []
+        for d in ("2027-02-17", "2027-02-18", "2027-02-19"):
+            for pdid, nm in ((51, "海鷗陽台二人房"), (55, "風車陽台四人房")):
+                win.append({"CPID": 2, "CPName": "藍海天晴", "PDID": pdid, "PDName": nm,
+                            "Date": f"{d}T00:00:00", "PdCount": 1,
+                            "NowPdCount": 0 if (pdid == 51 and d == "2027-02-18") else 1,
+                            "NowQueueCount": 0})
+        with mock.patch.object(mqr, "fetch_free_rooms", return_value=win):
+            av = ins.check_availability(ev2, "auto", 1, 1)
+        self.assertTrue(av["all_available"])
+        # 51 在 02-18 客滿 -> 連續空房只剩 55 (若未筛日期會混入 02-19 的空房)
+        self.assertEqual(set(av["common"]), {"55"})
+
+    def test_keyword_scope_picks_consecutive_room(self):
+        table = {
+            "2027-02-17": _rows([(51, "海鷗陽台二人房", 1), (55, "風車陽台四人房", 1)]),
+            "2027-02-18": _rows([(51, "海鷗陽台二人房", 1), (55, "風車陽台四人房", 1)]),
+        }
+        with mock.patch.object(mqr, "fetch_free_rooms", _fake_fetch(table)):
+            av = ins.check_availability(dict(EV), "auto", 1, 1)
+        self.assertTrue(av["all_available"])
+        # Standard Double Room -> double 關鍵字 -> 只有二人房 (51) 為候選
+        self.assertEqual(set(av["common"]), {"51"})
 
     def test_not_consecutive_overbooking(self):
         table = {
@@ -316,6 +353,76 @@ class TestOutput(unittest.TestCase):
         self.assertIn("交集為空", out)
 
 
+class TestAlertEmission(unittest.TestCase):
+    """manual_action_required 告警 (events-epc-alert) 發送測試。"""
+
+    def test_build_alert_payload_fields(self):
+        pl = ins._build_alert_payload(EV, "overbooking", ["原因 X"])
+        self.assertEqual(pl["event"], "manual_action_required")
+        self.assertEqual(pl["kind"], "overbooking")
+        self.assertEqual(pl["htid"], "21192239")
+        self.assertEqual(pl["property"], "藍海天晴")
+        self.assertEqual(pl["confirmation_number"], "2625677105")
+        self.assertEqual(pl["detail"], ["原因 X"])
+        self.assertIn("detected_at", pl)
+
+    def _run_main(self, av, extra_argv=(), newbooking_rc=0):
+        with mock.patch.object(ins, "check_availability", return_value=av), \
+             mock.patch.object(ins, "mgr_insert_newbooking", return_value=newbooking_rc), \
+             mock.patch.object(ins, "emit_manual_alert") as m_emit:
+            rc = ins.main(["--event", json.dumps(EV, ensure_ascii=False), *extra_argv])
+        return rc, m_emit
+
+    def test_overbooking_path_emits_alert(self):
+        av = {"cpid": "2", "all_available": False, "common": {}, "scope_notes": [],
+              "nights_detail": [{"date": "2027-02-17", "rooms": 2, "available": 0},
+                                {"date": "2027-02-18", "rooms": 2, "available": 1}]}
+        rc, m_emit = self._run_main(av)
+        self.assertEqual(rc, 0)
+        m_emit.assert_called_once()
+        self.assertEqual(m_emit.call_args[0][1], "overbooking")
+        self.assertTrue(any("原因" in d for d in m_emit.call_args[0][2]))
+
+    def test_room_type_unmatched_kind(self):
+        av = {"cpid": "2", "all_available": False, "common": {},
+              "scope_notes": ["房型比對: EPC 'X' -> '二人' 關鍵字, mgr 端無對應房型, 轉人工處理"],
+              "nights_detail": [{"date": "2027-02-17", "rooms": 0, "available": 0}]}
+        rc, m_emit = self._run_main(av)
+        self.assertEqual(rc, 0)
+        self.assertEqual(m_emit.call_args[0][1], "room_type_unmatched")
+
+    def test_dry_run_no_alert(self):
+        av = {"cpid": "2", "all_available": False, "common": {}, "scope_notes": [],
+              "nights_detail": [{"date": "2027-02-17", "rooms": 2, "available": 0}]}
+        rc, m_emit = self._run_main(av, extra_argv=("--dry-run",))
+        self.assertEqual(rc, 0)
+        m_emit.assert_not_called()
+
+    def test_insert_failed_alert(self):
+        av = {"cpid": "2", "all_available": True, "common": {"51": ("lbl", 1)},
+              "scope_notes": [], "nights_detail": [{"date": "2027-02-17", "rooms": 2, "available": 2}]}
+        rc, m_emit = self._run_main(av, newbooking_rc=2)
+        self.assertEqual(rc, 2)
+        self.assertEqual(m_emit.call_args[0][1], "insert_failed")
+
+    def test_newbooking_success_no_alert(self):
+        av = {"cpid": "2", "all_available": True, "common": {"51": ("lbl", 1)},
+              "scope_notes": [], "nights_detail": [{"date": "2027-02-17", "rooms": 2, "available": 2}]}
+        rc, m_emit = self._run_main(av, newbooking_rc=0)
+        self.assertEqual(rc, 0)
+        m_emit.assert_not_called()
+
+    def test_emit_manual_alert_swallows_errors(self):
+        # Kafka 不可用時只警告, 不拋例外 (best-effort)
+        fake_kafka = mock.MagicMock()
+        fake_kafka.KafkaProducer.side_effect = RuntimeError("no kafka")
+        with mock.patch.dict(sys.modules, {"kafka": fake_kafka}):
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                ins.emit_manual_alert(EV, "overbooking")
+        self.assertIn("告警發送失敗", err.getvalue())
+
+
 class TestHtidMapping(unittest.TestCase):
     def test_known_htids(self):
         self.assertEqual(ins.HTID_CPIDS.get("21192239"), "2")   # 藍海天晴
@@ -331,6 +438,68 @@ class TestLiveQuery(unittest.TestCase):
         rows = mqr.fetch_free_rooms(cpid="2", dtstart="2027-02-17", token=mqr.DEFAULT_TOKEN)
         cps = {r.get("CPName") for r in rows}
         self.assertIn("藍海天晴", cps)
+
+
+FEILEMI_ROWS = [
+    {"CPID": 105, "CPName": "飛樂米星空號", "PDID": 803, "PDName": "愛爾蘭海双人房"},
+    {"CPID": 105, "CPName": "飛樂米星空號", "PDID": 805, "PDName": "愛琴海四人房"},
+    {"CPID": 105, "CPName": "飛樂米星空號", "PDID": 809, "PDName": "印度洋双人房"},   # 保留房
+    {"CPID": 105, "CPName": "飛樂米星空號", "PDID": 810, "PDName": "北冰洋四人房"},   # 保留房
+    {"CPID": 105, "CPName": "飛樂米星空號", "PDID": 811, "PDName": "天空藍双人房"},   # 保留房
+]
+
+
+class TestRoomTypeKeyword(unittest.TestCase):
+    def test_detect(self):
+        self.assertEqual(ins._room_type_keyword("Standard Double Room"), "二人")
+        self.assertEqual(ins._room_type_keyword("豪華双人房, 1 張特大双人床, 非吸煙房, 部分海景"), "二人")
+        self.assertEqual(ins._room_type_keyword("豪華四人房, 多張床, 非吸煙房, 部分海景"), "四人")
+        self.assertEqual(ins._room_type_keyword("Quad Room"), "四人")
+        self.assertIsNone(ins._room_type_keyword("湯姆猴套房"))
+        self.assertIsNone(ins._room_type_keyword(""))
+
+    def test_canon_variants(self):
+        # mgr/EPC 實測有 雙(96D9)/双(53CC) 混用 -> canon 統一後比對
+        shuang_t = chr(0x96D9)
+        shuang_s = chr(0x53CC)
+        self.assertEqual(ins._room_type_keyword("豪華" + shuang_t + "人房, 1 張特大床"), "二人")
+        self.assertTrue(ins._pd_matches_type("愛爾蘭海" + shuang_t + "人房", "二人"))
+        self.assertTrue(ins._pd_matches_type("太平洋" + shuang_s + "人房", "二人"))
+
+    def test_pd_matches(self):
+        self.assertTrue(ins._pd_matches_type("愛爾蘭海双人房", "二人"))
+        self.assertTrue(ins._pd_matches_type("北冰洋四人房", "四人"))
+        self.assertTrue(ins._pd_matches_type("太平洋二人房", "二人"))
+        self.assertFalse(ins._pd_matches_type("愛琴海四人房", "二人"))
+
+
+class TestFeilemiScope(unittest.TestCase):
+    def test_reserved_excluded(self):
+        out = ins._scope_rows(FEILEMI_ROWS, {"property": "飛樂米"}, 0, "105")
+        self.assertEqual({r["PDID"] for r in out}, {803, 805})
+
+    def test_reserved_not_excluded_other_cpid(self):
+        out = ins._scope_rows(FEILEMI_ROWS, {"property": "飛樂米"}, 0, "2")
+        self.assertEqual(len(out), 5)
+
+    def test_double_keyword_excludes_reserved(self):
+        out = ins._scope_rows(FEILEMI_ROWS, {"property": "飛樂米", "room": "Standard Double Room"}, 1, "105")
+        self.assertEqual({r["PDID"] for r in out}, {803})
+
+    def test_quad_keyword_excludes_reserved(self):
+        out = ins._scope_rows(FEILEMI_ROWS, {"property": "飛樂米", "room": "豪華四人房, 多張床, 非吸煙房, 部分海景"}, 1, "105")
+        self.assertEqual({r["PDID"] for r in out}, {805})
+
+    def test_keyword_no_candidate_empty_and_note(self):
+        note: list = []
+        rows = [r for r in FEILEMI_ROWS if r["PDID"] in (803, 809)]  # 只有二人房 (含保留)
+        out = ins._scope_rows(rows, {"property": "飛樂米", "room": "Quad Room"}, 1, "105", note)
+        self.assertEqual(out, [])
+        self.assertTrue(any("人工處理" in n for n in note))
+
+    def test_no_keyword_falls_back_all(self):
+        out = ins._scope_rows(FEILEMI_ROWS, {"property": "飛樂米", "room": "Suite"}, 1, "105")
+        self.assertEqual({r["PDID"] for r in out}, {803, 805})  # 保留房已排除
 
 
 if __name__ == "__main__":

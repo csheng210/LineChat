@@ -15,6 +15,7 @@ import os
 import subprocess
 from datetime import datetime
 
+import config
 from handlers.base import TopicHandler
 
 # new_booking -> insert_expedia_booking_to_mgr_system.py (ExpediaSync 的 venv/腳本)
@@ -82,6 +83,33 @@ class ExpediaHandler(TopicHandler):
         """cancellation -> 呼叫 mgr_demand_delete_rooms.py 釋出需求單房間。"""
         self._run_script(DELETE_SCRIPT, ev, "[epc-delete]", "delete", 120)
 
+    def _emit_alert(self, ev: dict, kind: str, detail: list[str]) -> None:
+        """腳本失敗/逾時 -> 發 manual_action_required 告警到 events-epc-alert
+        (EpcAlertHandler 消費 -> LINE 通知 + 待處理單)。best-effort, 失敗只警告。"""
+        payload = {
+            "event": "manual_action_required",
+            "source": "expedia_handler",
+            "kind": kind,  # insert_failed / delete_failed / script_timeout
+            "htid": str(ev.get("htid") or ""),
+            "property": str(ev.get("property") or ""),
+            "confirmation_number": str(ev.get("confirmation_number") or ""),
+            "guest": str(ev.get("guest") or ""),
+            "checkin": str(ev.get("checkin") or ""),
+            "checkout": str(ev.get("checkout") or ""),
+            "room": str(ev.get("room") or ""),
+            "detail": list(detail),
+            "detected_at": datetime.now().astimezone().isoformat(timespec="seconds"),
+        }
+        try:
+            self.producer.send(
+                config.TOPIC_EPC_ALERT,
+                key=(payload["confirmation_number"] or "alert").encode("utf-8"),
+                value=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+            ).get(timeout=15)
+            print(f"[epc-alert] 已發 {config.TOPIC_EPC_ALERT} kind={kind}")
+        except Exception as exc:
+            print(f"[epc-alert] 告警發送失敗 (不影響主流程): {exc}")
+
     def _run_script(self, script: str, ev: dict, prefix: str, label: str, timeout: int) -> None:
         if not (os.path.exists(INSERT_PY) and os.path.exists(script)):
             print(f"{prefix} 找不到 {label} 腳本/venv, 跳過: {script}")
@@ -96,9 +124,12 @@ class ExpediaHandler(TopicHandler):
                                cwd=os.path.dirname(script))
         except subprocess.TimeoutExpired:
             print(f"{prefix} #{conf} {label} 腳本逾時 ({timeout}s)。")
+            self._emit_alert(ev, "script_timeout", [f"{label} 腳本逾時 ({timeout}s)"])
             return
         for ln in (r.stdout or b"").decode("utf-8", "replace").splitlines():
             print(f"{prefix} {ln}")
         for ln in (r.stderr or b"").decode("utf-8", "replace").splitlines():
             print(f"{prefix}:err {ln}")
         print(f"{prefix} #{conf} 完成 rc={r.returncode}")
+        if r.returncode != 0:
+            self._emit_alert(ev, f"{label}_failed", [f"{label} 腳本 rc={r.returncode}"])

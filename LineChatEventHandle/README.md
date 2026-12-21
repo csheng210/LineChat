@@ -45,6 +45,27 @@ python -m venv .venv
 
 失敗時發 `ok:false` 並附 `error`。
 
+## EPC 告警處理(EpcAlertHandler)
+
+訂閱 `events-epc-alert` 與 `events-epc-watch-status`(見 `.env` 的
+`KAFKA_TOPIC_EPC_ALERT` / `KAFKA_TOPIC_EPC_WATCH_STATUS`):
+
+- `manual_action_required`(超賣/房型比不到/建單失敗等, 由 ExpediaSync 的 insert 腳本
+  或 ExpediaHandler 發出) -> 1) 用 LINE desktop app 通知管理者(`ALERT_LINE_RECIPIENT`,
+  預設「陳建聖」, 走 LineChatActions 的 `send_line_app_message.py`); 2) 建 mgr125
+  「待處理需求單」(`ALERT_PENDING_SLIP=1`, `mgr_demand_insert.py --no-rooms`)當人工
+  工作清單, 備註含 EPC 確認號, 可用 `/demand/listkeyword?keyword=EPC{確認號}` 搜尋。
+- `session_expired` / `watch_error`(watcher 運維) -> 只 LINE 通知。
+
+兩個動作都在背景執行緒(不阻塞主迴圈), 輸出以 `[epc-alert]` 前綴印在
+`logs/event_handle.log`; LINE 截圖存 `logs/epc_alert_*.png`。
+
+```powershell
+# 手動发一則測試告警(在 LineChatEventHandle 目錄, 需 EventHandle 執行中)
+.\.venv\Scripts\python.exe -c "import json; from kafka import KafkaProducer; p=KafkaProducer(bootstrap_servers=['192.168.1.83:29092'], value_serializer=lambda v: json.dumps(v, ensure_ascii=False).encode('utf-8')); p.send('events-epc-alert', key=b'999900999', value={'event':'manual_action_required','source':'manual-test','kind':'overbooking','htid':'21192239','property':'藍海天晴','confirmation_number':'999900999','guest':'測試 客人','checkin':'2027-03-01','checkout':'2027-03-02','room':'Standard Double Room','detail':['手動測試'],'detected_at':'manual'}); p.flush(); p.close()"
+```
+
+
 ## 查看 Kafka 訊息(kafka_peek.py)
 
 `kafka_peek.py` 可快速查看某 topic 末尾的 N 則訊息(不需另外安裝 Kafka CLI), 用本專案

@@ -5,7 +5,9 @@
 流程:
     1. 偵測/啟動 LINE App 並連線主視窗
     2. 搜尋好友 -> 點選第一筆真正結果, 開啟對話
-    3. 定位訊息輸入框 (開對話後最下方的 Edit) -> 清空 -> 貼上訊息 -> Enter 送出
+    3. 定位訊息輸入框: LINE 桌面版點開搜尋結果後, 對話與輸入框在「獨立視窗」
+       (標題=好友名稱); 主視窗會留在搜尋頁。找不到獨立視窗時退回主視窗。
+       -> 清空 -> 貼上訊息 -> Enter 送出
     4. 截圖送 vLLM 解析 -> 取我方最後訊息與目標訊息比對, 確認是否真的送出 (末行輸出 VERIFY_JSON)
 
 用法:
@@ -201,23 +203,73 @@ def search_and_open(win, name: str, wait: float) -> bool:
     return True
 
 
-def type_message(win, message: str) -> bool:
-    box = find_message_input(win)
-    if box is None:
-        print("[錯誤] 找不到訊息輸入框 (Edit)。")
-        return False
-    box.click_input()
-    time.sleep(0.3)
-    # 清空輸入框既有文字, 避免與上次殘留疊加
-    send_keys("^a")
-    time.sleep(0.15)
-    send_keys("{DELETE}")
-    time.sleep(0.15)
-    set_clipboard(message)
-    send_keys("^v")
-    time.sleep(0.4)
-    print(f"[輸入] 已貼上訊息: {message}")
-    return True
+def find_chat_window(name: str, timeout: float = 6.0):
+    """搜尋結果點開後, LINE 桌面版會把該對話開在獨立視窗(標題=好友名稱)。
+
+    回傳該視窗; 逾時找不到回 None(呼叫端退回主視窗)。"""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        for w in Desktop(backend="uia").windows():
+            t = (w.window_text() or "").strip()
+            if not t or t == LINE_TITLE or len(t) > 60:
+                continue
+            if t != name and name not in t:
+                continue
+            try:
+                eds = w.descendants(control_type="Edit")
+            except Exception:
+                continue
+            if not eds:
+                continue
+            return w
+        time.sleep(0.5)
+    return None
+
+
+def _foreground_title() -> str:
+    """目前前景(滑鼠鍵盤焦點)視窗標題; 用於確認輸入目標没被其他視窗搶走。"""
+    try:
+        import win32gui
+        return win32gui.GetWindowText(win32gui.GetForegroundWindow())
+    except Exception:
+        return "?"
+
+
+def type_message(win, message: str, retries: int = 2) -> bool:
+    """貼上訊息到目標視窗的輸入框。
+
+    對話窗可能被其他視窗(例如主控台)遮住: 先 set_focus() 拉ToFront,
+    點輸入框後確認前景視窗標題 == 目標, 否則重試(避免 ^a/^v/Enter 打去別扇視窗)。
+    """
+    for attempt in range(retries + 1):
+        try:
+            win.set_focus()
+        except Exception:
+            pass
+        time.sleep(0.3)
+        box = find_message_input(win)
+        if box is None:
+            print("[錯誤] 找不到訊息輸入框 (Edit)。")
+            return False
+        box.click_input()
+        time.sleep(0.3)
+        fg = _foreground_title()
+        if fg != win.window_text():
+            print(f"[輸入] 焦點異常 (前景={fg!r} 目標={win.window_text()!r}), 重試 {attempt + 1}/{retries} ...")
+            time.sleep(0.5)
+            continue
+        # 清空輸入框既有文字, 避免與上次殘留疊加
+        send_keys("^a")
+        time.sleep(0.15)
+        send_keys("{DELETE}")
+        time.sleep(0.15)
+        set_clipboard(message)
+        send_keys("^v")
+        time.sleep(0.4)
+        print(f"[輸入] 已貼上訊息: {message}")
+        return True
+    print("[錯誤] 貼上訊息focus 重試仍失敗。")
+    return False
 
 
 def capture(win, out_path: Path) -> None:
@@ -341,7 +393,14 @@ def main() -> int:
     if not search_and_open(win, args.name, wait=args.search_wait):
         return 4
 
-    if not type_message(win, args.message):
+    # LINE 桌面版: 對話開在獨立視窗(標題=好友名稱); 主視窗留在搜尋頁。
+    chat_win = find_chat_window(args.name)
+    target = chat_win if chat_win is not None else win
+    if chat_win is not None:
+        print(f"[對話] 使用獨立對話視窗: {chat_win.window_text()!r}")
+    else:
+        print("[對話] 找不到獨立對話視窗, 退回主視窗。")
+    if not type_message(target, args.message):
         return 5
 
     if args.dry_run:
@@ -355,7 +414,7 @@ def main() -> int:
     time.sleep(1.0)
 
     out = Path(args.out) if args.out else Path(f"send_{datetime.now():%Y%m%d_%H%M%S}.png")
-    capture(win, out)
+    capture(target, out)
     print("\n[完成] 已傳送訊息給好友。")
 
     # --- 驗證: 截圖送 vLLM 解析, 取我方最後訊息與目標訊息比對, 確認是否真的送出 ---
