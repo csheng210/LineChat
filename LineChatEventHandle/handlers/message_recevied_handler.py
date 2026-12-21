@@ -21,9 +21,10 @@ from pathlib import Path
 import config
 from handlers.base import TopicHandler
 
-# LineChatActions 的 python 腳本目錄(跨專案 import chat_vllm_suggest)與 RAG 目錄。
-_ACTIONS_PY_DIR = config.REPO.parent / "LineChatActions" / "src" / "py"
-_RAG_DIR = config.REPO.parent / "LineChatActions" / "question_class_rag"
+# LineChatActions 的 python 腳本目錄(跨專案 import chat_vllm_suggest)與 RAG 目錄;
+# 由 config 解析候選目錄(開發 LineChatActions / 部署 actions / ACTIONS_DIR 覆蓋)。
+_ACTIONS_PY_DIR = config.ACTIONS_PY_DIR
+_RAG_DIR = config.ACTIONS_RAG_DIR
 
 # 檔名 {民宿}-{客人}.json -> (民宿, 客人); 以最後一個連字號切分(民宿可含連字號, 客人為最後一段)。
 _FILENAME_RE = re.compile(r"^(.+)-(.+)\.json$")

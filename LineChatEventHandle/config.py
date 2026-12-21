@@ -75,10 +75,26 @@ ALERT_PENDING_SLIP = _bool("ALERT_PENDING_SLIP", True)
 # 单次 LINE 发送(含 vLLM 截图验证)的逾时秒数。
 ALERT_LINE_TIMEOUT_S = _int("ALERT_LINE_TIMEOUT_S", 240)
 _repo_parent = REPO.parent
+# LineChatActions 根目錄: 開發工作區叫 LineChatActions, 部署目錄(C:\apps\LineChat)叫 actions;
+# 依候选序取第一個有 src/py 者, 可用 ACTIONS_DIR 覆蓋。
+_ACTIONS_ROOT_CANDIDATES = [
+    c for c in (
+        Path(os.environ["ACTIONS_DIR"]) if os.environ.get("ACTIONS_DIR") else None,
+        _repo_parent / "LineChatActions",
+        _repo_parent / "actions",
+    )
+    if c is not None
+]
+ACTIONS_ROOT = next(
+    (c for c in _ACTIONS_ROOT_CANDIDATES if (c / "src" / "py").is_dir()),
+    _repo_parent / "LineChatActions",
+)
+ACTIONS_PY_DIR = ACTIONS_ROOT / "src" / "py"
+ACTIONS_RAG_DIR = ACTIONS_ROOT / "question_class_rag"
 ALERT_LINE_PYTHON = os.environ.get("ALERT_LINE_PYTHON") or str(
-    _repo_parent / "LineChatActions" / ".venv" / "Scripts" / "python.exe")
+    ACTIONS_ROOT / ".venv" / "Scripts" / "python.exe")
 ALERT_LINE_SCRIPT = os.environ.get("ALERT_LINE_SCRIPT") or str(
-    _repo_parent / "LineChatActions" / "src" / "py" / "send_line_app_message.py")
+    ACTIONS_PY_DIR / "send_line_app_message.py")
 ALERT_MGR_PYTHON = os.environ.get("ALERT_MGR_PYTHON") or str(
     _repo_parent / "ExpediaSync" / ".venv" / "Scripts" / "python.exe")
 ALERT_MGR_INSERT_SCRIPT = os.environ.get("ALERT_MGR_INSERT_SCRIPT") or str(
