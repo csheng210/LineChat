@@ -115,22 +115,26 @@ class SuggestionReplyHandler(TopicHandler):
     def _process(self, sugs: list[dict]) -> None:
         """逐組客人處理(跨事件由 _send_lock 序列化)。
 
-        Debug 模式: DEBUG_SEND_ONLY_SPECIALUSER 為真且 user_id == DEBUG_SEND_ONLY_USER_ID 時,
-        跳過管理者通知, 改用 reply token 直接回覆客人; 失敗時降級回管理者通知。
+        直接回覆客人: DEBUG_SEND_ONLY_SPECIALUSER 為真且 user_id == DEBUG_SEND_ONLY_USER_ID 時,
+        用 reply token 直接回覆客人(成敗皆續行)。
+        建議回覆是否另傳 LINE 通知給管理者, 由 ALERT_REPLY_SUGGEST_MGR 獨立控制(預設 ON)。
         """
         for sug in sugs:
-            if self._try_direct_reply(sug):
+            direct = self._try_direct_reply(sug)
+            if not config.ALERT_REPLY_SUGGEST_MGR:
                 continue
             if not config.ALERT_LINE_RECIPIENT:
                 print("[reply-suggest] ALERT_LINE_RECIPIENT 未設定(.env), 跳過這組 LINE 通知。")
                 continue
             text = build_line_message(sug)
+            if direct:
+                text += "\n(已用 reply token 直接回覆客人)"
             print(f"[reply-suggest] LINE 通知 -> {config.ALERT_LINE_RECIPIENT}:\n{text}")
             with self._send_lock:
                 self._send_line(text)
 
     def _try_direct_reply(self, sug: dict) -> bool:
-        """Debug 直接回覆: 條件相符且成功用 reply token 回覆客人時回 True(呼叫端跳過管理者通知)。"""
+        """Debug 直接回覆: 條件相符且成功用 reply token 回覆客人時回 True(呼叫端於管理者通知加註)。"""
         if not config.DEBUG_SEND_ONLY_SPECIALUSER:
             return False
         uid = str(sug.get("user_id") or "").strip()

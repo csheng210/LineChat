@@ -123,14 +123,29 @@ class TestDebugDirectReply(unittest.TestCase):
     def _handler(self) -> SuggestionReplyHandler:
         return SuggestionReplyHandler(producer=None, topics=[config.TOPIC_REPLY_OUT])
 
-    def test_direct_reply_success_skips_manager(self):
+    def test_direct_reply_success_still_notifies_manager(self):
+        h = self._handler()
+        sent = []
+        h._send_line = lambda text: sent.append(text)
+        with mock.patch.object(config, "DEBUG_SEND_ONLY_SPECIALUSER", True), \
+             mock.patch.object(config, "DEBUG_SEND_ONLY_USER_ID", "U-special"), \
+             mock.patch.object(config, "ALERT_REPLY_SUGGEST_MGR", True), \
+             mock.patch.object(config, "ALERT_LINE_RECIPIENT", "管理者"), \
+             mock.patch.object(h, "_reply_via_token", return_value=True) as rt:
+            h._process([dict(SUG, user_id="U-special")])
+        rt.assert_called_once_with("rt-wang", SUG["reply"], "藍海天晴")
+        self.assertEqual(len(sent), 1)
+        self.assertIn("已用 reply token 直接回覆客人", sent[0])
+
+    def test_mgr_alert_flag_off_skips_manager(self):
         h = self._handler()
         h._send_line = mock.Mock()
         with mock.patch.object(config, "DEBUG_SEND_ONLY_SPECIALUSER", True), \
              mock.patch.object(config, "DEBUG_SEND_ONLY_USER_ID", "U-special"), \
+             mock.patch.object(config, "ALERT_REPLY_SUGGEST_MGR", False), \
              mock.patch.object(h, "_reply_via_token", return_value=True) as rt:
             h._process([dict(SUG, user_id="U-special")])
-        rt.assert_called_once_with("rt-wang", SUG["reply"], "藍海天晴")
+        rt.assert_called_once()
         h._send_line.assert_not_called()
 
     def test_direct_reply_failure_falls_back_to_manager(self):

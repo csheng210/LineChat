@@ -77,10 +77,13 @@ ALERT_PENDING_SLIP = _bool("ALERT_PENDING_SLIP", True)
 ALERT_LINE_TIMEOUT_S = _int("ALERT_LINE_TIMEOUT_S", 240)
 
 # ---- Debug: 特殊使用者直接回覆 (SuggestionReplyHandler) ----
-# ON 且事件 user_id == DEBUG_SEND_ONLY_USER_ID: 不傳 LINE 通知給管理者,
-# 改用 reply token 直接回覆客人(Messaging API reply); 失敗時降級回管理者通知。
+# ON 且事件 user_id == DEBUG_SEND_ONLY_USER_ID: 用 reply token 直接回覆客人(Messaging API reply)。
+# 是否另傳建議回覆給管理者由 ALERT_REPLY_SUGGEST_MGR 獨立控制。
 DEBUG_SEND_ONLY_SPECIALUSER = _bool("DEBUG_SEND_ONLY_SPECIALUSER", False)
 DEBUG_SEND_ONLY_USER_ID = (os.environ.get("DEBUG_SEND_ONLY_USER_ID") or "").strip()
+# 建議回覆是否傳 LINE 通知給管理者(SuggestionReplyHandler)。
+# 與是否用 reply token 直接回覆客人獨立: ON 時直回成功與否都會通知管理者。預設 ON。
+ALERT_REPLY_SUGGEST_MGR = _bool("ALERT_REPLY_SUGGEST_MGR", True)
 # LINE Messaging API channel access token(直接回覆必要; 各 LINE 官方帳號一把)。
 LINE_CHANNEL_ACCESS_TOKEN = (os.environ.get("LINE_CHANNEL_ACCESS_TOKEN") or "").strip()
 # 各民宿各自的 channel access token(JSON {民宿名: token}): 環境變數
