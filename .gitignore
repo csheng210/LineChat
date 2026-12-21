@@ -40,7 +40,7 @@ ComfyAPI/input/
 *.log.err
 
 # ---- ComfyUI 產生/使用的資源檔(執行期, 不入库) ----
-LineChatWeb/Resources/
+Resources/
 
 # ---- 執行期產物 (LangGraph checkpoint 狀態檔) ----
 *.sqlite
@@ -55,3 +55,6 @@ task_schedule/flight-sync-*.json
 
 # ---- ExpediaSync Chrome profile junction (真實 User Data, 含 cookie/登入態) ----
 .chrome-real/
+
+# ---- HTTPS 憑證(含私鑰, 敏感), 不入库 ----
+certs/

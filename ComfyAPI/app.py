@@ -196,15 +196,15 @@ def health():
     return {"status": "ok", "comfyui_base_url": core.HTTP_BASE}
 
 
-# ---- 多媒體瀏覽(Resources): 瀏覽 LineChatWeb/Resources 下的 Video/Image/Prompt ----
-RESOURCES_ROOT = Path(__file__).resolve().parent.parent / "LineChatWeb" / "Resources"
+# ---- 多媒體瀏覽(Resources): 瀏覽根目錄 Resources/ 下的 Video/Image/Prompt ----
+RESOURCES_ROOT = Path(__file__).resolve().parent.parent / "Resources"
 RESOURCES_DIRS = {"Video", "Image", "Prompt", "ChatHistory", "Audio"}
 (RESOURCES_ROOT / "ChatHistory").mkdir(parents=True, exist_ok=True)
 (RESOURCES_ROOT / "Audio").mkdir(parents=True, exist_ok=True)
 
 
 def _save_resource(kind: str, data: bytes, ext: str) -> Optional[str]:
-    """把生成結果存到 LineChatWeb/Resources/<kind>/output/。失敗回 None, 不影響主流程。"""
+    """把生成結果存到根目錄 Resources/<kind>/output/。失敗回 None, 不影響主流程。"""
     try:
         if kind not in RESOURCES_DIRS:
             return None
