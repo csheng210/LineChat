@@ -11,6 +11,8 @@
 
 LINE 传送走 config.ALERT_LINE_PYTHON/ALERT_LINE_SCRIPT(send_line_app_message.py,
 含 vLLM 截圖驗證), 收件人由 .env 的 ALERT_LINE_RECIPIENT 設定(未設定時跳過 LINE 通知)。
+管理者通知拆成三則分別送出: (1) meta 資訊(回覆建議之前的欄位)、(2) 回覆建議內文、
+(3) reply token 使用紀錄(直回客人/轉人工通知的成敗; 無紀錄則不送第三則)。
 最高分類為第 11 類(不屬於上面10個分類)或無分類時走「人工處理」流程:
 先用 reply token 通知客人「超出 AI 回覆範圍, 轉為人工處理」(不受 DEBUG 開關限制),
 再 LINE 通知管理者協助回覆(不受 ALERT_REPLY_SUGGEST_MGR 控制)。
@@ -125,60 +127,69 @@ def _resolve_channel_token(hotelname: str) -> str:
     return str(config.LINE_CHANNEL_ACCESS_TOKEN or "").strip()
 
 
-def build_line_message(sug: dict) -> str:
-    """一組建議回覆 -> LINE 訊息本文(純函數, 供測試)。"""
+def _meta_lines(sug: dict, header: str, notice_line: str = "") -> tuple:
+    """meta 欄位(回覆建議之前): header/民宿/客戶/最新訊息/最高分類(+轉通知狀態)。"""
     hotel = str(sug.get("hotelname") or "").strip() or "?"
     person = str(sug.get("name") or "").strip() or "?"
     content = _trunc(sug.get("content")) or "(無)"
+    top_cat, top_score = _top_classification(sug)
+    if top_cat:
+        top_line = "最高分類: " + top_cat + (f" ({top_score}分)" if top_score is not None else "")
+    else:
+        top_line = "最高分類: (無分類)"
+    lines = [header, f"民宿名稱: {hotel}", f"客戶名稱: {person}",
+             f"客戶最新訊息: {content}", top_line]
+    if notice_line:
+        lines.append(notice_line)
+    return lines
+
+
+def _reply_or_fail(sug: dict) -> str:
     reply = _trunc(sug.get("reply"))
     if not reply:
         err = str(sug.get("error") or "").strip()
         reply = "(產出失敗" + (f": {err}" if err else "") + ")"
-    top_cat, top_score = _top_classification(sug)
-    if top_cat:
-        top_line = "最高分類: " + top_cat + (f" ({top_score}分)" if top_score is not None else "")
+    return reply
+
+
+def build_line_message_parts(sug: dict) -> tuple:
+    """一組建議回覆 -> (meta, reply, extra) 三段(供 LINE 三則分送)。
+
+    meta: 回覆建議之前的資訊列; reply: 建議回覆內文; extra: reply token 直回紀錄
+    (由呼叫端設定, 這裡回空字串)。
+    """
+    meta = "\n".join(_meta_lines(sug, "[LINE 回覆建議]"))
+    return meta, _reply_or_fail(sug), ""
+
+
+def build_line_message(sug: dict) -> str:
+    """一組建議回覆 -> LINE 訊息本文(純函數, 供測試/日志)。"""
+    meta, reply, _extra = build_line_message_parts(sug)
+    return meta + "\n建議回覆: " + reply
+
+
+def build_manual_line_message_parts(sug: dict, notice_ok: bool) -> tuple:
+    """一組「人工處理」建議 -> (meta, reply, extra) 三段。
+
+    extra: reply token 轉人工通知的成敗紀錄(第三則)。
+    """
+    if notice_ok:
+        notice_line = "客人已收到: 超出 AI 回覆範圍, 轉為人工處理"
+        extra = "(已用 reply token 通知客人轉人工)"
     else:
-        top_line = "最高分類: (無分類)"
-    return "\n".join([
-        "[LINE 回覆建議]",
-        f"民宿名稱: {hotel}",
-        f"客戶名稱: {person}",
-        f"客戶最新訊息: {content}",
-        top_line,
-        f"建議回覆: {reply}",
-    ])
+        notice_line = "轉人工通知客人失敗(reply token 失效或未帶), 請尽速主動回覆"
+        extra = "(轉人工通知客人失敗: reply token 失效或過期, 請尽速主動回覆)"
+    meta = "\n".join(_meta_lines(sug, "[LINE 人工處理]", notice_line) + ["請協助回覆客人"])
+    # 人工處理的 AI 建議僅供參考: 無回覆時保持空(呼叫端不送第二則)。
+    return meta, _trunc(sug.get("reply")), extra
 
 
 def build_manual_line_message(sug: dict, notice_ok: bool) -> str:
-    """一組「人工處理」建議 -> 管理者 LINE 訊息本文(純函數, 供測試)。
-
-    notice_ok: 轉人工通知是否已送達客人(reply token 成功); 失敗時改請管理者尽速主動回覆。
-    """
-    hotel = str(sug.get("hotelname") or "").strip() or "?"
-    person = str(sug.get("name") or "").strip() or "?"
-    content = _trunc(sug.get("content")) or "(無)"
-    top_cat, top_score = _top_classification(sug)
-    if top_cat:
-        top_line = "最高分類: " + top_cat + (f" ({top_score}分)" if top_score is not None else "")
-    else:
-        top_line = "最高分類: (無分類)"
-    if notice_ok:
-        notice_line = "客人已收到: 超出 AI 回覆範圍, 轉為人工處理"
-    else:
-        notice_line = "轉人工通知客人失敗(reply token 失效或未帶), 請尽速主動回覆"
-    lines = [
-        "[LINE 人工處理]",
-        f"民宿名稱: {hotel}",
-        f"客戶名稱: {person}",
-        f"客戶最新訊息: {content}",
-        top_line,
-        notice_line,
-        "請協助回覆客人",
-    ]
-    reply = _trunc(sug.get("reply"))
+    """一組「人工處理」建議 -> 管理者 LINE 訊息本文(純函數, 供測試/日志)。"""
+    meta, reply, _extra = build_manual_line_message_parts(sug, notice_ok)
     if reply:
-        lines.append(f"AI 建議(供參考): {reply}")
-    return "\n".join(lines)
+        return meta + "\nAI 建議(供參考): " + reply
+    return meta
 
 
 class SuggestionReplyHandler(TopicHandler):
@@ -227,12 +238,17 @@ class SuggestionReplyHandler(TopicHandler):
             if not config.ALERT_LINE_RECIPIENT:
                 print("[reply-suggest] ALERT_LINE_RECIPIENT 未設定(.env), 跳過這組 LINE 通知。")
                 continue
-            text = build_line_message(sug)
+            meta, reply, extra = build_line_message_parts(sug)
             if direct:
-                text += "\n(已用 reply token 直接回覆客人)"
-            print(f"[reply-suggest] LINE 通知 -> {config.ALERT_LINE_RECIPIENT}:\n{text}")
+                extra = "(已用 reply token 直接回覆客人)"
+            print(f"[reply-suggest] LINE 通知 -> {config.ALERT_LINE_RECIPIENT}:\n"
+                  f"{meta}\n建議回覆: {reply}" + (f"\n{extra}" if extra else ""))
+            # 三則分送: meta / 建議回覆內文 / reply token 紀錄(無紀錄不送第三則)。
             with self._send_lock:
-                self._send_line(text)
+                self._send_line(meta)
+                self._send_line(reply)
+                if extra:
+                    self._send_line(extra)
 
     def _process_manual(self, sug: dict) -> None:
         """人工處理流程: 1) reply token 通知客人「轉為人工處理」; 2) LINE 通知管理者協助回覆。
@@ -246,10 +262,15 @@ class SuggestionReplyHandler(TopicHandler):
         if not config.ALERT_LINE_RECIPIENT:
             print("[reply-suggest] ALERT_LINE_RECIPIENT 未設定(.env), 跳過人工處理 LINE 通知。")
             return
-        text = build_manual_line_message(sug, notice_ok)
-        print(f"[reply-suggest] 人工處理 LINE 通知 -> {config.ALERT_LINE_RECIPIENT}:\n{text}")
+        meta, reply, extra = build_manual_line_message_parts(sug, notice_ok)
+        print(f"[reply-suggest] 人工處理 LINE 通知 -> {config.ALERT_LINE_RECIPIENT}:\n"
+              f"{meta}" + (f"\nAI 建議: {reply}" if reply else "") + f"\n{extra}")
+        # 三則分送: meta / AI 建議內文 / reply token 轉通知紀錄。
         with self._send_lock:
-            self._send_line(text)
+            self._send_line(meta)
+            if reply:
+                self._send_line(reply)
+            self._send_line(extra)
 
     def _send_manual_notice(self, sug: dict) -> bool:
         """人工處理第一步: 用 reply token 通知客人「超出 AI 回覆範圍, 轉為人工處理」。
