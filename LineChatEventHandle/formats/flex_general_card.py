@@ -9,6 +9,8 @@ render() 介面與 formats/ 其他模組一致: render(text, **kwargs) -> {"type
 """
 from __future__ import annotations
 
+from formats import clean_display_text
+
 _TITLE = "AI客服回覆"
 _CONTACT_LABEL = "聯絡我們"
 _HEADER_COLOR = "#1a7f6b"
@@ -55,7 +57,7 @@ def build_flex(text, *, guest_name: str = "", hotel_name: str = "",
                    "contents": header_contents},
         "body": {"type": "box", "layout": "vertical", "spacing": "sm",
                  "paddingAll": "12px", "contents": [
-                     {"type": "text", "text": body_text, "size": "sm",
+                     {"type": "text", "text": body_text, "size": "lg",
                       "wrap": True, "color": "#333333"}]},
         "footer": {"type": "box", "layout": "vertical", "spacing": "sm",
                    "contents": [
@@ -68,7 +70,7 @@ def build_flex(text, *, guest_name: str = "", hotel_name: str = "",
 def render(text, **kwargs):
     """formats/ 統一介面: 文字 -> LINE flex 訊息 dict; 失敗回 None。"""
     try:
-        flex = build_flex(text, **kwargs)
+        flex = build_flex(clean_display_text(text), **kwargs)
     except Exception:
         return None
     if not flex:

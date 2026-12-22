@@ -12,6 +12,7 @@ MessageReceviedHandler 把參考內容(text)交給本目錄對應模組的 rende
 from __future__ import annotations
 
 import importlib
+import re
 
 
 def load(name):
@@ -26,6 +27,19 @@ def load(name):
     except Exception as e:
         print(f"[formats] 格式模組載入失敗 {mod}: {e}")
         return None
+
+
+_LITERAL_ESCAPES = (("\\r\\n", "\n"), ("\\n", "\n"), ("\\r", "\n"), ("\\t", "    "))
+
+
+def clean_display_text(text) -> str:
+    """顯示層文字清理: 字面 \\n / \\t escaping 符號 -> 真實換行/縮排,
+    3+ 連續換行收斂為 2, 逐列去尾空白與首尾空白。空 -> ""。"""
+    s = str(text or "")
+    for lit, real in _LITERAL_ESCAPES:
+        s = s.replace(lit, real)
+    s = re.sub(r"\n{3,}", "\n\n", s)
+    return "\n".join(ln.rstrip() for ln in s.split("\n")).strip()
 
 
 def render(name, text, **kwargs):

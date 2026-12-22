@@ -16,6 +16,12 @@ sys.path.insert(0, str(REPO))
 
 import config  # noqa: E402
 import handlers.message_recevied_handler as mrh  # noqa: E402
+
+# chat_vllm_anlaysis 在 LineChatActions/src/py(FakeAnalysis 的切段函式共用)。
+_ACTIONS_PY = Path(str(config.ACTIONS_PY_DIR))
+if str(_ACTIONS_PY) not in sys.path:
+    sys.path.insert(0, str(_ACTIONS_PY))
+import chat_vllm_anlaysis as anl  # noqa: E402
 from handlers.message_recevied_handler import (  # noqa: E402
     MessageReceviedHandler, _parse_pairs,
 )
@@ -90,6 +96,7 @@ class FakeSuggest:
     def __init__(self, exc=None):
         self.exc = exc
         self.calls = []
+        self.last_kwargs = {}
 
     def resolve_chat_path_by_person(self, hotelname, name, chat_dir=None):
         return Path("Z:/fake") / f"{hotelname}-{name}.json"
@@ -101,6 +108,7 @@ class FakeSuggest:
     def suggest_reply(self, chat_arg, *, classification=None, refs=None,
                       pending_question=None, **kwargs):
         self.calls.append((str(chat_arg), classification, pending_question, refs))
+        self.last_kwargs = kwargs
         if self.exc:
             raise self.exc
         person = Path(chat_arg).stem.split("-")[-1]
@@ -111,11 +119,56 @@ class FakeSuggest:
 class FakeAnalysis:
     """假 chat_vllm_anlaysis: 第一回問題分類。"""
 
+    split_chat_open_closed = staticmethod(anl.split_chat_open_closed)
+
     def analyze_chat_file(self, chat_arg, classification_path=None, **kwargs):
         return ({"ok": True, "parse_ok": True,
                  "classification": [{"category": "5. 位置與交通停車", "score": 85}],
                  "pending_question": "怎麼過去?",
-                 "final_status": "待回覆", "summary": "摘要"}, "", {})
+                 "final_status": "待回覆", "summary": "摘要",
+                 "open_start_index": 4,
+                 "chat_text_used": json.dumps({"messages": [
+                     {"text": "m1 舊問題", "from": "客人"},
+                     {"text": "m2 已回覆", "from": "我方"},
+                     {"text": "m3 舊問題二", "from": "客人"},
+                     {"text": "怎麼過去?", "from": "客人"},
+                     {"text": "m5 追問", "from": "客人"}]}, ensure_ascii=False)}, "", {})
+
+
+class TestClosedOpenWeightedChat(unittest.TestCase):
+    """_two_round_suggest: 第二回 chat_text = 已結案/未結案切段 + 權重標註。"""
+
+    def _suggest(self, *, ignore):
+        suggest = FakeSuggest()
+        prod = FakeProducer()
+        h = MessageReceviedHandler(producer=prod, topics=[config.TOPIC_MESSAGE_OUT])
+        h._prod = prod
+        with mock.patch.object(mrh, "_load_suggest", return_value=suggest), \
+             mock.patch.object(mrh, "_load_analysis", return_value=FakeAnalysis()), \
+             mock.patch.object(config, "IGNORE_CLOSED_CHAT", ignore), \
+             mock.patch.object(config, "CHAT_WEIGHT_CLOSED", 0.1), \
+             mock.patch.object(config, "CHAT_WEIGHT_OPEN", 0.9):
+            h.ingest(EVENT, config.TOPIC_MESSAGE_OUT)
+            h._due_at = 0
+            h.flush_due()
+        return suggest.last_kwargs.get("chat_text")
+
+    def test_ignore_false_sends_both_weighted(self):
+        text = self._suggest(ignore=False)
+        self.assertIn("已結案段落", text)
+        self.assertIn("重要性權重 0.1", text)
+        self.assertIn("未結案段落", text)
+        self.assertIn("重要性權重 0.9", text)
+        # 已結案段在前(含舊訊息), 未結案段在後(含待答問題)
+        self.assertLess(text.index("m1 舊問題"), text.index("未結案段落"))
+        self.assertIn("怎麼過去?", text.split("未結案段落", 1)[1])
+
+    def test_ignore_true_sends_open_only(self):
+        text = self._suggest(ignore=True)
+        self.assertNotIn("已結案段落", text)
+        self.assertIn("未結案段落", text)
+        self.assertIn("怎麼過去?", text)
+        self.assertNotIn("m1 舊問題", text)
 
 
 class TestFlush(unittest.TestCase):

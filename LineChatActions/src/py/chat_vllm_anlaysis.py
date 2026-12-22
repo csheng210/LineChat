@@ -76,14 +76,15 @@ OUTPUT_CONTRACT = """\
   "summary": "一個 Markdown 表格字串, 依【一個結案或已回覆】為一組進行分類. 表頭固定為: | 分類 | 觸發內容 | 狀態 |, 第二列為 |---|---|---|, 之後每列代表一組已結案/已回覆的議題. 分類請用\u300e編號+類別名\u300f(例如 \u300c2. 價格與優惠 / 3. 訂房流程與付款\u300d), 觸發內容寫該組涉及的關鍵事實, 狀態如\u300c已結案\u300d/\u300c已回覆\u300d(可附短註).",
   "final_status": "等待回覆 或 已結案 (只能二擇一)",
   "pending_question": "若 final_status 為等待回覆, 用一句話描述客人尚未被回覆的那個問題/訴求; 若已結案則填 null",
-  "classification": "僅當 final_status 為等待回覆時輸出: 一個陣列, 對下方每個類別各給一個 0-100 的分數, 代表『客人的問題落在該類別的相近程度』; 格式為 [{\"category\": \"1. 訂房與房況\", \"score\": 0}, ...]. 若已結案, 請填空陣列 []"
+  "classification": "僅當 final_status 為等待回覆時輸出: 一個陣列, 對下方每個類別各給一個 0-100 的分數, 代表『客人的問題落在該類別的相近程度』; 格式為 [{\"category\": \"1. 訂房與房況\", \"score\": 0}, ...]. 若已結案, 請填空陣列 []",
+  "open_start_index": "僅當 final_status 為等待回覆時輸出: 整份聊天紀錄 messages 陣列中『未結案段落』的起始訊息序號(1-based 整數), 即本輪未結對話(客人待答問題及其後續往來)的第一則訊息位置; 若前面有多輪已結案對話, 請從最後一段未結對話的第一則算起(其之前皆屬已結案)。已結案時填 null"
 }
 
 ## 判定規則
 - 聊天紀錄以時間顺序呈現. 請檢查最後(最新)的對話: 如果最新訊息是我方(民宿帳號)已回覆且客人沒有再提出新的待辦問題, 或對話已明確結束(例如道謝/確認完成), 視為 已結案。
 - 如果最新消息是客人提出而民宿尚未回覆, 或民宿回覆後客人又丟出新的問題/訴求未被處理, 視為 等待回覆。
 - 已結案: 到 summary + final_status 即可, classification 必為 [], pending_question 必為 null。
-- 等待回覆: 必須針對『客人尚未被回覆的那個問題』做分類評分。
+- 等待回覆: 必須針對『客人尚未被回覆的那個問題』做分類評分, 並輸出 open_start_index 標出未結案段落起點(該輪對話第一則訊息的序號); 已結案輸出 null。
 
 ## 摘要表格格式範例(僅供格式參考, 內容請依實際紀錄填寫)
 | 分類 | 觸發內容 | 狀態 |
@@ -305,6 +306,35 @@ def apply_message_range(chat_text, *, start_index=None, end_index=None,
             "請只針對這段內容進行摘要與問題分類。"
         )
     return json.dumps(payload, ensure_ascii=False, indent=2), info
+
+
+def split_chat_open_closed(chat_text, open_start_index):
+    """依 open_start_index(1-based) 把聊天紀錄切成 (已結案段, 未結案段) 兩份 JSON 文字。
+
+    - open_start_index 為 None(已結案): 已結案=全部, 未結案=[]。
+    - 無效序號(<1 或 >總數) -> 視為 1(未結案=全部, 已結案=[])。
+    回傳 (closed_text, open_text, info); info 含 start_index/closed/open/total。
+    """
+    _obj, msgs, _is_list = coerce_chat_obj(chat_text)
+    if msgs is None:
+        raise VllmAnalysisError("聊天紀錄不是含 messages 的 JSON, 無法切分已結案/未結案")
+    total = len(msgs)
+    if open_start_index is None:
+        idx = total + 1
+    else:
+        try:
+            idx = int(open_start_index)
+        except (TypeError, ValueError):
+            idx = 1
+        if idx < 1 or idx > total:
+            idx = 1
+    closed_msgs = msgs[:idx - 1]
+    open_msgs = msgs[idx - 1:]
+    info = {"start_index": (idx if open_start_index is not None else None),
+            "closed": len(closed_msgs), "open": len(open_msgs), "total": total}
+    return (json.dumps(closed_msgs, ensure_ascii=False, indent=2),
+            json.dumps(open_msgs, ensure_ascii=False, indent=2),
+            info)
 
 
 # ---------- vLLM 呼叫(沿用 image_semantics.py 方式, 僅用標準函式庫) ----------
@@ -622,6 +652,7 @@ def normalize(raw_text, categories):
             "summary": "",
             "final_status": "無法解析",
             "pending_question": None,
+            "open_start_index": None,
             "classification": [],
             "top_category": None,
             "raw": raw_text,
@@ -665,6 +696,18 @@ def normalize(raw_text, categories):
         # 分類規則: 1~10 類全部低於 CLASSIFY_MIN_SCORE -> 第 11 類拉頂(人工處理)
         classification = apply_min_score_rule(classification)
 
+    # open_start_index: 未結案段落起點(1-based); 已結案 -> None;
+    # 等待回覆但模型未給/無效 -> 1(降級: 整份視為未結案)。
+    if status == "已結案":
+        open_idx = None
+    else:
+        try:
+            open_idx = int(str(data.get("open_start_index")).strip())
+        except (TypeError, ValueError):
+            open_idx = 1
+        if open_idx < 1:
+            open_idx = 1
+
     top = max(classification, key=lambda x: x["score"]) if classification else None
     return {
         "parse_ok": True,
@@ -676,6 +719,7 @@ def normalize(raw_text, categories):
             {"category": top["category"], "score": top["score"]}
             if top and top["score"] > 0 else None
         ),
+        "open_start_index": open_idx,
     }
 
 
@@ -764,7 +808,7 @@ def analyze_chat_file(chat_arg, classification_path=None, *,
             "reasoning_content": reasoning,
             "parsed_result": {k: result.get(k) for k in
                               ("parse_ok", "final_status", "pending_question", "summary",
-                               "classification", "top_category")},
+                               "classification", "top_category", "open_start_index")},
         }
         dbg = _dump_debug(chat_path.name, payload, debug_dir)
         if dbg:

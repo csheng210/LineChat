@@ -83,6 +83,8 @@ AI 直回客人(`DEBUG_SEND_ONLY_SPECIALUSER=OFF` 回覆所有客人;
 訊息格式由 `maps.json` 分類的 `format` 子key 決定(例
 `"1. 訂房與房況": {"agent": "room_agent", "ref": "...", "format": "flex_room_card.py"}`):
 格式程式統一放在 `formats/` 目錄, 各自實作 `render(text, ...) -> LINE 訊息 dict`。
+算繪前統一經 `formats.clean_display_text` 清理: 模型雙重 escaping 的字面 \\n/\\t 符號
+轉真實換行/縮排、3+ 連續換行收斂為 2; 第二回 `normalize_suggest` 亦先清一次(reply/caveat)。
 `SUGGEST_FLEX_CARD=ON` 時 `flex_room_card.py` 把 room_agent 空房報告算繪成
 **Flex carousel 卡片**直回(每民宿一個 bubble: 民宿名/房況/房型價格列 +
 「確認空房」按鈕, 按鈕為 message action 走正常 webhook);
@@ -105,6 +107,12 @@ bubble 頭圖可选: 環境變數 `LINE_FLEX_IMAGE_URLS` 或同目錄 `flex_imag
 「11. 不屬於上面10個分類」拉成最高分類(第 11 類分數 = max(自身分數, 1~10 類最高分)),
 即走上面的人工處理流程。規則套用在 `chat_vllm_anlaysis.normalize`(分類/top_category/
 參考內容/建議回覆全鏈路一致; debug 分析檔存的也是套用完的結果)。
+
+聊天紀錄切段(已結案/未結案, 第二回權重標註): 第一回額外輸出 `open_start_index`
+(未結案段落起始訊息序號, 1-based; 已結案為 null), 第二回把紀錄切成兩段並在提示詞
+標註重要性權重(`CHAT_WEIGHT_CLOSED` 預設 0.1 / `CHAT_WEIGHT_OPEN` 預設 0.9,
+已結案段僅供背景參考); `IGNORE_CLOSED_CHAT=TRUE` 只送未結案段落(預設 FALSE 兩段都送)。
+第一回(判斷狀態/分類)始终看完整紀錄; 切段失敗自動降級用完整紀錄。
 
 ```powershell
 # 手動发一則測試建議(在 LineChatEventHandle 目錄, 需 EventHandle 執行中)

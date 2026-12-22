@@ -85,6 +85,24 @@ DEBUG_SEND_ONLY_USER_ID = (os.environ.get("DEBUG_SEND_ONLY_USER_ID") or "").stri
 # 建議回覆是否傳 LINE 通知給管理者(SuggestionReplyHandler)。
 # 與是否用 reply token 直接回覆客人獨立: ON 時直回成功與否都會通知管理者。預設 ON。
 ALERT_REPLY_SUGGEST_MGR = _bool("ALERT_REPLY_SUGGEST_MGR", True)
+
+
+# ---- 聊天紀錄切段: 已結案/未結案 (_two_round_suggest 第二回) ----
+# 第一回模型輸出 open_start_index 標出未結案段落起點; 第二回依此切段並標註權重。
+# IGNORE_CLOSED_CHAT: FALSE(預設)=已結案+未結案一併送模型; TRUE=只送未結案段落。
+IGNORE_CLOSED_CHAT = _bool("IGNORE_CLOSED_CHAT", False)
+
+
+def _float(name, default):
+    try:
+        return float(str(os.environ.get(name, "")).strip() or default)
+    except ValueError:
+        return default
+
+
+# 提示詞中的重要性權重標註(已結案/未結案段落)。
+CHAT_WEIGHT_CLOSED = _float("CHAT_WEIGHT_CLOSED", 0.1)
+CHAT_WEIGHT_OPEN = _float("CHAT_WEIGHT_OPEN", 0.9)
 # LINE Messaging API channel access token(直接回覆必要; 各 LINE 官方帳號一把)。
 LINE_CHANNEL_ACCESS_TOKEN = (os.environ.get("LINE_CHANNEL_ACCESS_TOKEN") or "").strip()
 # 各民宿各自的 channel access token(JSON {民宿名: token}): 環境變數

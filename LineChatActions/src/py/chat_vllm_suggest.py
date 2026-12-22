@@ -415,6 +415,15 @@ def build_messages(context_json, refs):
     ]
 
 
+def _clean_display_text(s: str) -> str:
+    """顯示層清理: 字面 \\n / \\t escaping 符號(模型雙重 escaping) -> 真實換行/縮排,
+    3+ 連續換行收斂為 2, 逐列去尾空白與首尾空白。"""
+    for lit, real in (("\\r\\n", "\n"), ("\\n", "\n"), ("\\r", "\n"), ("\\t", "    ")):
+        s = s.replace(lit, real)
+    s = re.sub(r"\n{3,}", "\n\n", s)
+    return "\n".join(ln.rstrip() for ln in s.split("\n")).strip()
+
+
 def normalize_suggest(raw_text):
     """把模型回覆正規化成 {parse_ok, reply, basis, caveat}; 失敗時保留 raw。"""
     data = extract_json(raw_text)
@@ -425,7 +434,7 @@ def normalize_suggest(raw_text):
     if isinstance(reply, (list, dict)):
         reply = "\n".join(str(x) for x in reply) if isinstance(reply, list) else json.dumps(
             reply, ensure_ascii=False)
-    reply = str(reply).strip().replace("\r\n", "\n")
+    reply = _clean_display_text(str(reply).strip())
 
     basis = data.get("basis") or data.get("依據") or []
     if isinstance(basis, str):
@@ -435,7 +444,7 @@ def normalize_suggest(raw_text):
     caveat = data.get("caveat") or data.get("提醒")
     if isinstance(caveat, (list, dict)):
         caveat = json.dumps(caveat, ensure_ascii=False)
-    caveat = str(caveat).strip() if caveat else None
+    caveat = _clean_display_text(str(caveat)) if caveat else None
 
     return {
         "parse_ok": bool(reply),
@@ -456,14 +465,16 @@ def suggest_reply(chat_arg, *, classification=None, final_status=None,
                   timeout=300.0, max_tokens=2048, temperature=0.3,
                   max_refs=3, min_score=50, agent_timeout=DEFAULT_AGENT_TIMEOUT,
                   debug_dir=DEFAULT_DEBUG_DIR, save_debug=True,
-                  start_index=None, end_index=None, start=None, end=None):
+                  start_index=None, end_index=None, start=None, end=None,
+                  chat_text=None):
     """切片 -> 取參考文檔 -> 呼叫 vLLM -> 正規化。回傳 (結果 dict, 解析用文字, usage)。
 
     refs: 已收集好的參考文檔清單(第一回分類後由呼叫端用 collect_references 取得);
           給定時直接使用, 不再自行收集。None 時維持舊行為(內部收集)。"""
     chat_path = resolve_chat_path(chat_arg, chat_dir)
+    # chat_text override: 呼叫端已切段已結案/未結案並標註權重(帶標籤文字, 非純 JSON)。
     chat_text, range_info = apply_message_range(
-        _read_text(chat_path),
+        chat_text if chat_text is not None else _read_text(chat_path),
         start_index=start_index, end_index=end_index, start=start, end=end,
         source_name=chat_path.name,
     )

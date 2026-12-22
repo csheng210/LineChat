@@ -18,6 +18,8 @@ from __future__ import annotations
 import re
 from datetime import date, timedelta
 
+from formats import clean_display_text
+
 # 民宿粗體標題: **飛樂米（全年價，每晚 NT$2,280）** / **藍海天晴（大旺季）**
 _HOTEL_RE = re.compile(r"^\*\*(.+?)\*\*\s*(.*)$")
 # 條列房型: - **藍海風晴**：望安海景二人房（2,880）、員貝二人房（2,480）→ 僅 5/6 可訂...
@@ -317,7 +319,7 @@ def build_flex(blocks, *, guest_name: str = "", images: dict | None = None,
                         seen.add(d["date"])
                         order.append(d["date"])
             for day in order:
-                rows.append({"type": "text", "text": day, "size": "sm",
+                rows.append({"type": "text", "text": day, "size": "lg",
                              "weight": "bold", "color": "#333333",
                              "margin": "md" if rows else "none"})
                 open_any = False
@@ -329,10 +331,10 @@ def build_flex(blocks, *, guest_name: str = "", images: dict | None = None,
                         rows.append({"type": "box", "layout": "horizontal",
                                      "spacing": "xs", "contents": [
                             {"type": "text", "text": r.get("name") or "",
-                             "size": "sm", "wrap": True, "flex": 1,
+                             "size": "lg", "wrap": True, "flex": 1,
                              "color": "#333333"},
                             {"type": "text", "text": d.get("price") or "",
-                             "size": "sm", "align": "end", "weight": "bold",
+                             "size": "lg", "align": "end", "weight": "bold",
                              "color": "#1a7f6b"}]})
                 if not open_any:
                     rows.append({"type": "text", "text": "全部客滿",
@@ -349,11 +351,11 @@ def build_flex(blocks, *, guest_name: str = "", images: dict | None = None,
                 price = r["total"]
             note = r.get("note") or ""
             line = [
-                {"type": "text", "text": r.get("name") or (note or "房型"), "size": "sm",
+                {"type": "text", "text": r.get("name") or (note or "房型"), "size": "lg",
                  "wrap": True, "flex": 1, "color": "#333333"},
             ]
             if price:
-                line.append({"type": "text", "text": price, "size": "sm", "align": "end",
+                line.append({"type": "text", "text": price, "size": "lg", "align": "end",
                              "weight": "bold", "color": "#1a7f6b"})
             rows.append({"type": "box", "layout": "horizontal", "spacing": "sm",
                          "contents": line})
@@ -416,7 +418,7 @@ def render(report_text: str, *, guest_name: str = "", images: dict | None = None
            confirm_text: str = "我想確認空房與價格", booking_urls: dict | None = None,
            checkin: str = "", checkout: str = "", **_ignored) -> dict | None:
     """formats/ 統一介面: 報告文字 -> LINE flex 訊息 dict; 失敗回 None。"""
-    flex = build_flex_from_report(report_text, guest_name=guest_name,
+    flex = build_flex_from_report(clean_display_text(report_text), guest_name=guest_name,
                                   images=images, confirm_text=confirm_text,
                                   booking_urls=booking_urls,
                                   checkin=checkin, checkout=checkout)

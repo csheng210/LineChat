@@ -73,6 +73,29 @@ def _load_analysis():
         return None
 
 
+def _compose_weighted_chat(closed_txt: str, open_txt: str, info: dict, *,
+                           ignore_closed: bool) -> str:
+    """已結案/未結案切段 -> 第二回聊天紀錄文字(標註重要性權重)。
+
+    ignore_closed=True 只送未結案段落; 否則兩段都送並標權重
+    (CHAT_WEIGHT_CLOSED / CHAT_WEIGHT_OPEN), 已結案段僅供背景參考。
+    """
+    wc = config.CHAT_WEIGHT_CLOSED
+    wo = config.CHAT_WEIGHT_OPEN
+    parts = []
+    if not ignore_closed and info.get("closed"):
+        parts.append(
+            f"【已結案段落|重要性權重 {wc}|僅供背景參考: 這些議題已結案/已回覆, "
+            f"除非客人重提否則不要重複回覆】\n{closed_txt}")
+    if info.get("open"):
+        parts.append(
+            f"【未結案段落|重要性權重 {wo}|回覆重點: 客人待答的問題與最新對話】\n{open_txt}")
+    if not parts:
+        parts.append("(無聊天內容)")
+    print(f"[reply-suggest] 聊天切段: {info}, ignore_closed={ignore_closed}")
+    return "\n\n".join(parts)
+
+
 def _two_round_suggest(mod, anlz, hotel, person, content, *, chat_dir, rag_dir, cls_path):
     """兩回模型呼叫產出建議回覆。
 
@@ -100,6 +123,20 @@ def _two_round_suggest(mod, anlz, hotel, person, content, *, chat_dir, rag_dir, 
             pending = analysis.get("pending_question") or ""
     else:
         print(f"[reply-suggest] {hotel}/{person} 第一回跳過(分類模組或分類檔缺: {cls_path}), 以空分類繼續")
+    # 已結案/未結案切段: 第一回模型標 open_start_index -> 切段 -> 第二回標權重
+    # (IGNORE_CLOSED_CHAT=TRUE 只送未結案段; 切段失敗降級用完整紀錄)。
+    chat_text_override = None
+    if anlz is not None and analysis and analysis.get("parse_ok"):
+        try:
+            chat_full = (analysis.get("chat_text_used")
+                         or Path(chat_path).read_text(encoding="utf-8"))
+            closed_txt, open_txt, sinfo = anlz.split_chat_open_closed(
+                chat_full, analysis.get("open_start_index"))
+            chat_text_override = _compose_weighted_chat(
+                closed_txt, open_txt, sinfo,
+                ignore_closed=config.IGNORE_CLOSED_CHAT)
+        except Exception as e:
+            print(f"[reply-suggest] 已結案/未結案切段失敗, 改用完整聊天紀錄: {e}")
     # 分類 -> 參考內容(question_class_rag/reference 或 agent)
     refs = mod.collect_references(
         classification, rag_dir=rag_dir,
@@ -113,6 +150,7 @@ def _two_round_suggest(mod, anlz, hotel, person, content, *, chat_dir, rag_dir, 
         pending_question=pending,
         final_status=(analysis or {}).get("final_status"),
         summary=(analysis or {}).get("summary"),
+        chat_text=chat_text_override,
         save_debug=True,
     )
     return result, classification, pending, refs
