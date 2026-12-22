@@ -10,6 +10,7 @@ render() 介面與 formats/ 其他模組一致: render(text, **kwargs) -> {"type
 from __future__ import annotations
 
 from formats import clean_display_text
+from formats.flex_room_card import _lookup_url, _with_stay
 
 _TITLE = "AI客服回覆"
 _CONTACT_LABEL = "聯絡我們"
@@ -32,16 +33,31 @@ def _lookup_contact(mapping, name: str) -> str:
 
 
 def build_flex(text, *, guest_name: str = "", hotel_name: str = "",
-               contact_urls: dict | None = None, **_ignored) -> dict | None:
-    """回覆文字 -> Flex bubble(無文字回 None)。"""
+               contact_urls: dict | None = None, booking_urls: dict | None = None,
+               checkin: str = "", checkout: str = "", **_ignored) -> dict | None:
+    """回覆文字 -> Flex bubble(無文字回 None)。
+
+    booking_urls/checkin/checkout: 該民宿有訂房網址時, footer 加「線上訂房」uri
+    按鈕(帶入住/離開日期)置於「聯絡我們」之前。
+    """
     body_text = str(text or "").strip()
     if not body_text:
         return None
     url = _lookup_contact(contact_urls, hotel_name)
+    buttons = []
+    book_url = _lookup_url(booking_urls, hotel_name)
+    if book_url:
+        buttons.append({"type": "button", "style": "primary",
+                        "action": {"type": "uri", "label": "線上訂房",
+                                   "uri": _with_stay(book_url, checkin, checkout)}})
+    contact_style = "secondary" if book_url else "primary"
     if url:
-        action = {"type": "uri", "label": _CONTACT_LABEL, "uri": url}
+        buttons.append({"type": "button", "style": contact_style,
+                        "action": {"type": "uri", "label": _CONTACT_LABEL, "uri": url}})
     else:
-        action = {"type": "message", "label": _CONTACT_LABEL, "text": _CONTACT_LABEL}
+        buttons.append({"type": "button", "style": contact_style,
+                        "action": {"type": "message", "label": _CONTACT_LABEL,
+                                   "text": _CONTACT_LABEL}})
     header_contents = [
         {"type": "text", "text": _TITLE, "size": "md", "weight": "bold",
          "color": "#ffffff"},
@@ -60,8 +76,7 @@ def build_flex(text, *, guest_name: str = "", hotel_name: str = "",
                      {"type": "text", "text": body_text, "size": "lg",
                       "wrap": True, "color": "#333333"}]},
         "footer": {"type": "box", "layout": "vertical", "spacing": "sm",
-                   "contents": [
-                       {"type": "button", "style": "primary", "action": action}]},
+                   "contents": buttons},
     }
     who = f"{guest_name} " if str(guest_name or "").strip() else ""
     return {"altText": f"{who}{_TITLE}", "contents": bubble}

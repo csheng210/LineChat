@@ -7,6 +7,8 @@ room_agent(/api/room/report)回傳 Markdown, 常見兩種版型:
      | 房型 | 5/21(四) | 5/22(五) |... 表, 格內 ✅ $價 / ❌客滿。
 本模組把它解析成結構化資料再組 Flex JSON(每民宿一個 bubble:
 頭圖/民宿名/房型列/價格/註記 + 「確認空房」按鈕)。
+矩陣版 body 摘要: 相鄰日期且可訂房型+價格相同時合併為區間(5/21–5/23),
+避免七天矩陣把卡片撐得過長。
 
 按鈕用 message action: 客人點「確認空房」-> 自動回傳一句文字給官方帳號 ->
 走正常 webhook 管線(不依賴 postback webhook 處理)。
@@ -109,6 +111,30 @@ def _lookup_url(mapping, name: str) -> str:
         if k and v and (k in n or n in k):
             return v
     return ""
+
+
+def _md_to_date(md: str, today):
+    """'5/21' -> date(年,5,21); 已過的 m/d 視為明年; 解析失敗回 None。"""
+    m = re.match(r"^\s*(\d{1,2})/(\d{1,2})", str(md or ""))
+    if not m:
+        return None
+    try:
+        d = date(today.year, int(m.group(1)), int(m.group(2)))
+    except ValueError:
+        return None
+    if d < today:
+        try:
+            d = date(today.year + 1, int(m.group(1)), int(m.group(2)))
+        except ValueError:
+            return None
+    return d
+
+
+def _adjacent_days(a: str, b: str, today=None) -> bool:
+    """兩個 'm/d' 是否曆法相鄰(+1 天); 解析失敗回 False(不合併)。"""
+    today = today or date.today()
+    da, db = _md_to_date(a, today), _md_to_date(b, today)
+    return bool(da and db and (db - da).days == 1)
 
 
 def _is_price(cell: str) -> bool:
@@ -311,34 +337,46 @@ def build_flex(blocks, *, guest_name: str = "", images: dict | None = None,
         color = _COLORS.get(b["status"], _COLORS[""])
         rows = []
         if b["rooms"] and all(r.get("days") for r in b["rooms"]):
-            # 矩陣版: body 改依日期分群(日期 -> 該日可訂房型+價格)。
+            # 矩陣版: body 依日期分群; 相鄰日期且可訂房型+價格完全相同時
+            # 合併成區間(5/21–5/23)作摘要, 避免 7 天 x 多房型把卡片撐過長。
             seen, order = set(), []
             for r in b["rooms"]:
                 for d in r["days"]:
                     if d["date"] not in seen:
                         seen.add(d["date"])
                         order.append(d["date"])
+            day_open = {day: [] for day in order}
+            for r in b["rooms"]:
+                for d in r["days"]:
+                    if not d.get("full"):
+                        day_open.setdefault(d["date"], []).append(
+                            (r.get("name") or "", d.get("price") or ""))
+            groups = []   # [[day, ...], sig]
             for day in order:
-                rows.append({"type": "text", "text": day, "size": "lg",
+                sig = (("open",) + tuple(day_open[day])) if day_open.get(day) \
+                    else ("full",)
+                if (groups and groups[-1][1] == sig
+                        and _adjacent_days(str(groups[-1][0][-1]), day)):
+                    groups[-1][0].append(day)
+                else:
+                    groups.append([[day], sig])
+            for days, sig in groups:
+                label = days[0] if len(days) == 1 else days[0] + "–" + days[-1]
+                rows.append({"type": "text", "text": label, "size": "lg",
                              "weight": "bold", "color": "#333333",
                              "margin": "md" if rows else "none"})
-                open_any = False
-                for r in b["rooms"]:
-                    for d in r["days"]:
-                        if d["date"] != day or d["full"]:
-                            continue
-                        open_any = True
-                        rows.append({"type": "box", "layout": "horizontal",
-                                     "spacing": "xs", "contents": [
-                            {"type": "text", "text": r.get("name") or "",
-                             "size": "lg", "wrap": True, "flex": 1,
-                             "color": "#333333"},
-                            {"type": "text", "text": d.get("price") or "",
-                             "size": "lg", "align": "end", "weight": "bold",
-                             "color": "#1a7f6b"}]})
-                if not open_any:
+                if sig[0] == "full":
                     rows.append({"type": "text", "text": "全部客滿",
                                  "size": "xs", "color": "#b25e2f"})
+                    continue
+                for name, price in sig[1:]:
+                    rows.append({"type": "box", "layout": "horizontal",
+                                 "spacing": "xs", "contents": [
+                        {"type": "text", "text": name, "size": "lg",
+                         "wrap": True, "flex": 1, "color": "#333333"},
+                        {"type": "text", "text": price, "size": "lg",
+                         "align": "end", "weight": "bold",
+                         "color": "#1a7f6b"}]})
         for r in b["rooms"]:
             if rows:
                 break   # 已用日期分群版, 跳過逐房列表

@@ -96,6 +96,47 @@ def _compose_weighted_chat(closed_txt: str, open_txt: str, info: dict, *,
     return "\n\n".join(parts)
 
 
+def _augment_chat_with_pending(chat_path, person, pending):
+    """客人最新訊息(webhook pending)還沒進歷史檔時, 附加到聊天紀錄尾端。
+
+    未讀徽章競態(對話室已讀/未讀徽章未出現)時, node 未讀合併可能沒把最新訊息
+    寫進 chat_history, 第一回分類會看到「全部已結案」-> 空分類 -> 誤走人工處理。
+    這裡把 pending 以客人訊息形式 append 到暫時的聊天檔(原檔不動), 供第一回分類;
+    pending 已是檔內最後一則客人訊息(或解析失敗)時回傳原路徑。
+    回傳 (Path, augmented: bool)。
+    """
+    orig = Path(chat_path)
+    if not pending or not orig.is_file():
+        return orig, False
+    try:
+        data = json.loads(orig.read_text(encoding="utf-8"))
+        msgs = data.get("messages") if isinstance(data, dict) else None
+        if not isinstance(msgs, list) or not msgs:
+            return orig, False
+        person = str(person or "").strip()
+        pend = str(pending).strip()
+        for m in reversed(msgs):
+            if isinstance(m, dict) and str(m.get("sender") or "").strip() == person:
+                if str(m.get("content") or "").strip() == pend:
+                    return orig, False   # 已是檔內最後一則客人訊息
+                break
+        now = datetime.now()
+        msgs.append({"content": pending,
+                     "date": now.strftime("%Y/%m/%d"),
+                     "read": False, "sender": person,
+                     "time": now.strftime("%H:%M"), "type": "text",
+                     "sticker_url": "", "sticker_info": "",
+                     "image_url": "", "image_info": "", "image_local": ""})
+        import tempfile
+        fd, tmp = tempfile.mkstemp(prefix=orig.stem + "_pendingaug_", suffix=".json")
+        with open(fd, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+        return Path(tmp), True
+    except Exception as e:
+        print(f"[reply-suggest] pending 附加失败(用原聊天檔): {e}")
+        return orig, False
+
+
 def _two_round_suggest(mod, anlz, hotel, person, content, *, chat_dir, rag_dir, cls_path):
     """兩回模型呼叫產出建議回覆。
 
@@ -114,9 +155,14 @@ def _two_round_suggest(mod, anlz, hotel, person, content, *, chat_dir, rag_dir, 
     classification = []
     pending = content
     if anlz is not None and Path(cls_path).is_file():
-        # 第一回: 問題分類(analyze 同時存 debug 檔)
+        # 第一回: 問題分類(analyze 同時存 debug 檔)。
+        # webhook pending 還沒進歷史檔(未讀競態)時附加到暫時的聊天檔再分類,
+        # 避免模型看到「全部已結案」-> 空分類 -> 誤走人工處理。
+        analyze_path, augmented = _augment_chat_with_pending(chat_path, person, content)
+        if augmented:
+            print(f"[reply-suggest] {hotel}/{person} 最新訊息未入歷史檔, 附加 pending 後分類")
         analysis, _atext, _ausage = anlz.analyze_chat_file(
-            str(chat_path), str(cls_path), chat_dir=str(chat_dir), save_debug=True,
+            str(analyze_path), str(cls_path), chat_dir=str(chat_dir), save_debug=True,
         )
         classification = analysis.get("classification") or []
         if not pending:
@@ -204,6 +250,14 @@ def _build_flex(refs, guest_name: str, pending: str = "", hotel: str = "",
     # (房況卡片等資料型格式仍用參考內容)。無建議回覆時退回參考內容。
     if fmt == "flex_general_card.py" and str(reply or "").strip():
         text = str(reply).strip()
+    # 房況卡片(資料型): FLEX_ROOM_SUMMARY=ON 且有建議回覆時改用通用卡片,
+    # body 用第二回建議回覆(與管理者收到的建議回覆同內容, 避免原始報告過長);
+    # 無建議回覆時仍用參考內容算繪房況卡片。
+    if (fmt == "flex_room_card.py" and config.FLEX_ROOM_SUMMARY
+            and str(reply or "").strip()):
+        fmt = "flex_general_card.py"
+        text = str(reply).strip()
+        print("[reply-suggest] formats: 房況卡片 -> 通用卡片(body=建議回覆, 與管理者同內容)")
     cat = str(r.get("category") or "")
     print(f"[reply-suggest] formats: {cat} format={fmt}, 參考內容 {len(text)} 字 -> 算繪中")
     # 訂房日期: 優先客人提問, 其次 agent 報告矩陣日期; 皆無 -> 今天

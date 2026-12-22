@@ -89,6 +89,10 @@ AI 直回客人(`DEBUG_SEND_ONLY_SPECIALUSER=OFF` 回覆所有客人;
 **Flex carousel 卡片**直回(每民宿一個 bubble: 民宿名/房況/房型價格列 +
 「確認空房」按鈕, 按鈕為 message action 走正常 webhook);
 無 format、算繪失敗或卡片送出失敗都自動降級純文字。
+`FLEX_ROOM_SUMMARY=ON`(預設)且有第二回建議回覆時, 房況卡片改用**通用卡片**
+以建議回覆作 body(與管理者收到的建議回覆同內容, 避免原始報告過長),
+footer 有訂房網址的民宿會多一個「線上訂房」uri 按鈕(帶入住/離開日期);
+`FLEX_ROOM_SUMMARY=OFF` 或無建議回覆時仍用 room_agent 原始報告算繪房況卡片。
 bubble 頭圖可选: 環境變數 `LINE_FLEX_IMAGE_URLS` 或同目錄 `flex_images.json`
 (`{民宿名: 圖片URL}`, 已 gitignore); 未設定時用色塊標頭。
 「確認訂房」按鈕: `LINE_FLEX_BOOKING_URLS` 或同目錄 `flex_booking_urls.json`

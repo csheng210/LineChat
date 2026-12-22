@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -231,7 +232,8 @@ class TestFlush(unittest.TestCase):
                              "format": "flex_room_card.py", "text": report})
                 return refs
 
-        with mock.patch.object(config, "SUGGEST_FLEX_CARD", True):
+        with mock.patch.object(config, "SUGGEST_FLEX_CARD", True), \
+             mock.patch.object(config, "FLEX_ROOM_SUMMARY", False):
             h = self._handler(AgentSuggest())
         payload = json.loads(h._prod.sent[0][1])
         flex = payload["suggestions"][0]["flex"]
@@ -239,6 +241,31 @@ class TestFlush(unittest.TestCase):
         self.assertEqual(flex["contents"]["type"], "carousel")
         self.assertIn("王小明", flex["altText"])
         self.assertIn("藍海天晴", json.dumps(flex["contents"], ensure_ascii=False))
+
+    def test_agent_ref_summary_switches_to_general_card(self):
+        """FLEX_ROOM_SUMMARY=ON(預設)且有建議回覆 -> 房況卡片改通用卡片, body=建議回覆。"""
+        report = ("### ✅ 可連續入住\n\n**藍海天晴（大旺季）**\n\n"
+                  "| 房型 | 5/6 | 每晚價 | 兩晚合計 |\n"
+                  "| 海景二人房 | ○ | 3,200 | 6,400 |\n")
+
+        class AgentSuggest(FakeSuggest):
+            def collect_references(self, classification, **kwargs):
+                refs = super().collect_references(classification, **kwargs)
+                refs.append({"category": "1. 訂房與房況", "origin": "agent",
+                             "format": "flex_room_card.py", "text": report})
+                return refs
+
+        with mock.patch.object(config, "SUGGEST_FLEX_CARD", True), \
+             mock.patch.object(config, "FLEX_ROOM_SUMMARY", True):
+            h = self._handler(AgentSuggest())
+        payload = json.loads(h._prod.sent[0][1])
+        flex = payload["suggestions"][0]["flex"]
+        self.assertIsNotNone(flex)
+        self.assertEqual(flex["contents"]["type"], "bubble")
+        self.assertEqual(flex["contents"]["header"]["contents"][0]["text"], "AI客服回覆")
+        # body = 第二回建議回覆(FakeSuggest: 回覆給王小明), 非原始報告
+        self.assertIn("回覆給", flex["contents"]["body"]["contents"][0]["text"])
+        self.assertNotIn("3,200", json.dumps(flex["contents"], ensure_ascii=False))
 
     def test_doc_refs_default_general_card(self):
         """refs 無 format 子key -> 預設 flex_general_card.py 通用卡片。"""
@@ -328,3 +355,59 @@ class TestFlush(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestAugmentChatWithPending(unittest.TestCase):
+    """_augment_chat_with_pending: 未讀競態時把 webhook pending 附加到暫時的聊天檔。"""
+
+    def _chat(self, tmp: Path, msgs) -> Path:
+        f = tmp / "acct-2026_12_22-person.json"
+        f.write_text(json.dumps({"account": "acct", "person": "person",
+                                 "messages": msgs}, ensure_ascii=False),
+                     encoding="utf-8")
+        return f
+
+    def test_appends_when_pending_missing(self):
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            f = self._chat(tmp, [{"content": "old", "sender": "person",
+                                  "date": "2026/12/22", "time": "10:00"}])
+            out, aug = mrh._augment_chat_with_pending(f, "person", "新问题")
+            self.assertTrue(aug)
+            self.assertNotEqual(out, f)
+            data = json.loads(out.read_text(encoding="utf-8"))
+            self.assertEqual(data["messages"][-1]["content"], "新问题")
+            self.assertEqual(data["messages"][-1]["sender"], "person")
+            self.assertEqual(data["messages"][-1]["type"], "text")
+            # 原檔不動
+            self.assertEqual(len(json.loads(f.read_text(encoding="utf-8"))["messages"]), 1)
+            out.unlink()
+
+    def test_no_append_when_last_customer_message_matches(self):
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            f = self._chat(tmp, [
+                {"content": "舊問", "sender": "person", "date": "2026/12/22", "time": "10:00"},
+                {"content": "我方回覆", "sender": "acct", "date": "2026/12/22", "time": "10:01"},
+            ])
+            out, aug = mrh._augment_chat_with_pending(f, "person", "舊問")
+            self.assertFalse(aug)
+            self.assertEqual(out, f)
+
+    def test_empty_pending_returns_original(self):
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            f = self._chat(tmp, [{"content": "old", "sender": "person",
+                                  "date": "2026/12/22", "time": "10:00"}])
+            out, aug = mrh._augment_chat_with_pending(f, "person", "")
+            self.assertFalse(aug)
+            self.assertEqual(out, f)
+
+    def test_parse_failure_returns_original(self):
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            f = tmp / "bad.json"
+            f.write_text("{not json", encoding="utf-8")
+            out, aug = mrh._augment_chat_with_pending(f, "person", "新问题")
+            self.assertFalse(aug)
+            self.assertEqual(out, f)

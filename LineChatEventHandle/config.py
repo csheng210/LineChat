@@ -135,6 +135,10 @@ SUGGEST_FLEX_CARD = _bool("SUGGEST_FLEX_CARD", True)
 # 「確認空房」按鈕採 message action: 客人點按 -> 回傳這段文字給官方帳號,
 # 走正常 webhook 管線(不依賴 postback)。
 FLEX_CONFIRM_TEXT = (os.environ.get("FLEX_CONFIRM_TEXT") or "我想確認空房與價格").strip()
+# 房況卡片摘要: ON(預設)且有第二回建議回覆時, flex_room_card.py 改用通用卡片
+# 以建議回覆作 body(與管理者收到建議回覆同內容, 避免原始報告過長);
+# OFF 時仍用 room_agent 原始報告算繪房況卡片。
+FLEX_ROOM_SUMMARY = _bool("FLEX_ROOM_SUMMARY", True)
 
 
 def _load_flex_image_urls() -> dict:

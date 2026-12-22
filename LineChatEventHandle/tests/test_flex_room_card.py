@@ -290,6 +290,32 @@ class TestBuildFlex(unittest.TestCase):
         self.assertIn("\u5409\u8c9d\u56db\u4eba\u623f", seg16)
         self.assertIn("\u6d77\u8c5a\u967d\u81fa\u4e8c\u4eba\u623f", seg16)
 
+    def test_matrix_adjacent_same_days_merged(self):
+        # 摘要: 相鄰日期且可訂房型+價格相同 -> 合併成區間, 不逐日重复。
+        report = (
+            "## \U0001f3e0 \u6e2c\u8a66\u6c11\u5bbf\n\n"
+            "| \u623f\u578b | 5/21 | 5/22 | 5/23 | 5/24 | \u50f9\u683c |\n"
+            "|---|---|---|---|---|---|\n"
+            "| \u5409\u8c9d\u56db\u4eba\u623f | \u2705 2,880 | \u2705 2,880 | \u2705 2,880 | \u274c | 2,880 |\n"
+            "| \u6d77\u8c5a\u967d\u81fa\u4e8c\u4eba\u623f | \u2705 1,880 | \u2705 1,880 | \u2705 1,880 | \u274c | 1,880 |\n"
+        )
+        flex = build_flex_from_report(report)
+        body = flex["contents"]["contents"][0]["body"]["contents"]
+        texts = []
+        for row in body:
+            for c in row.get("contents", [row]):
+                texts.append(c.get("text", ""))
+        # 5/21-5/23 同組合併為區間; 5/24 全客滿單獨一列
+        self.assertIn("5/21\u20135/23", texts)
+        self.assertNotIn("5/22", texts)
+        self.assertNotIn("5/23", texts)
+        self.assertIn("5/24", texts)
+        i = texts.index("5/21\u20135/23")
+        j = texts.index("5/24")
+        seg = texts[i + 1:j]
+        self.assertEqual(seg.count("\u5409\u8c9d\u56db\u4eba\u623f"), 1)
+        self.assertIn("\u5168\u90e8\u5ba2\u6eff", texts[j + 1:])
+
 
 
     def test_booking_url_with_stay_dates(self):
