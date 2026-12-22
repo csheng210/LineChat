@@ -78,6 +78,20 @@ python -m venv .venv
 (LINE 剪貼簿/焦点共用); 輸出以 `[reply-suggest]` 前綴印在 `logs/event_handle.log`,
 LINE 截圖存 `logs/reply_suggest_*.png`。
 
+Debug 直回客人(`DEBUG_SEND_ONLY_SPECIALUSER` + `DEBUG_SEND_ONLY_USER_ID`)時,
+訊息格式由 `maps.json` 分類的 `format` 子key 決定(例
+`"1. 訂房與房況": {"agent": "room_agent", "ref": "...", "format": "flex_room_card.py"}`):
+格式程式統一放在 `formats/` 目錄, 各自實作 `render(text, ...) -> LINE 訊息 dict`。
+`SUGGEST_FLEX_CARD=ON` 時 `flex_room_card.py` 把 room_agent 空房報告算繪成
+**Flex carousel 卡片**直回(每民宿一個 bubble: 民宿名/房況/房型價格列 +
+「確認空房」按鈕, 按鈕為 message action 走正常 webhook);
+無 format、算繪失敗或卡片送出失敗都自動降級純文字。
+bubble 頭圖可选: 環境變數 `LINE_FLEX_IMAGE_URLS` 或同目錄 `flex_images.json`
+(`{民宿名: 圖片URL}`, 已 gitignore); 未設定時用色塊標頭。
+「確認訂房」按鈕: `LINE_FLEX_BOOKING_URLS` 或同目錄 `flex_booking_urls.json`
+(`{民宿名: 訂房網址}`, 已 gitignore; 比對 精確->互相包含)有設定的民宿,
+按鈕為 uri action 直接開訂房頁; 無設定的民宿退回 message action「確認空房」。
+
 ```powershell
 # 手動发一則測試建議(在 LineChatEventHandle 目錄, 需 EventHandle 執行中)
 .\.venv\Scripts\python.exe -c "import json; from kafka import KafkaProducer; p=KafkaProducer(bootstrap_servers=['192.168.1.83:29092'], value_serializer=lambda v: json.dumps(v, ensure_ascii=False).encode('utf-8')); p.send('events-line-reply-suggest', key=b'test', value={'source':'manual-test','at':'manual','count':1,'suggestions':[{'hotelname':'藍海天晴','name':'測試 客人','content':'你好, 想問 2/17 還有房嗎?','reply':'您好, 2/17 尚有空房。','ok':True}]}); p.flush(); p.close()"

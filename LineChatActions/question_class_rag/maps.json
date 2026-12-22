@@ -1,50 +1,61 @@
 {
-  "_comment": "問題分類 -> 參考文檔。key 請與 民宿客服問題分類.md 的 ## 標題完全一致; value 為相對於本檔的檔名(或含子目錄路径)。",
+  "_comment": "問題分類 -> 參考文檔。key 請與 民宿客服問題分類.md 的 ## 標題完全一致; value 為相對於本檔的檔名(或含子目錄路径)。format(選填): 參考內容的訊息格式程式名(LineChatEventHandle/formats/ 目錄), 例 flex_room_card.py; 無則預設 flex_general_card.py。",
   "baseDir": "reference",
   "map": {
     "1. 訂房與房況": {
       "agent":"room_agent",
-      "ref":"01-訂房與房況.md"
+      "ref":"01-訂房與房況.md",
+      "format":"flex_room_card.py"
     },
     "2. 價格與優惠": {
       "agent":"",
-      "ref":"02-價格與優惠.md"
+      "ref":"02-價格與優惠.md",
+      "format":"flex_general_card.py"
     },
     "3. 訂房流程與付款": {
       "agent":"",
-      "ref":"03-訂房流程與付款.md"
+      "ref":"03-訂房流程與付款.md",
+      "format":"flex_general_card.py"
     },
     "4. 入住 / 退房時間": {
       "agent":"",
-      "ref":"04-入住退房時間.md"
+      "ref":"04-入住退房時間.md",
+      "format":"flex_general_card.py"
     },
     "5. 位置與交通停車": {
       "agent":"",
-      "ref":"05-位置與交通停車.md"
+      "ref":"05-位置與交通停車.md",
+      "format":"flex_general_card.py"
     },
     "6. 房間設施與備品": {
       "agent":"",
-      "ref":"06-房間設施與備品.md"
+      "ref":"06-房間設施與備品.md",
+      "format":"flex_general_card.py"
     },
     "7. 住宿規定": {
       "agent":"",
-      "ref":"07-民宿規定.md"
+      "ref":"07-民宿規定.md",
+      "format":"flex_general_card.py"
     },
     "8. 訂單變更 / 取消 / 退款": {
       "agent":"",
-      "ref":"08-訂單變更取消退款.md"
+      "ref":"08-訂單變更取消退款.md",
+      "format":"flex_general_card.py"
     },
     "9. 售後服務與客訴": {
       "agent":"",
-      "ref":"09-售後服務與客訴.md"
+      "ref":"09-售後服務與客訴.md",
+      "format":"flex_general_card.py"
     },
     "10. 行程推薦/租車/船票/機票": {
       "agent":"",
-      "ref":"10-行程推薦租車船票機票.md"
+      "ref":"10-行程推薦租車船票機票.md",
+      "format":"flex_general_card.py"
     },
     "11. 不屬於上面10個分類": {
       "agent":"",
-      "ref":"11-其他不屬於上面10個分類.md"
+      "ref":"11-其他不屬於上面10個分類.md",
+      "format":"flex_general_card.py"
     }
   }
 }

@@ -165,6 +165,57 @@ class TestFlush(unittest.TestCase):
         self.assertEqual(pending, "最新的一則")
         self.assertEqual([r["category"] for r in refs], ["5. 位置與交通停車"])
 
+    def test_agent_ref_produces_flex_card(self):
+        """第二回參考含 room_agent 報告(origin=agent) -> suggestions[].flex 為 Flex carousel。"""
+        report = ("### ✅ 可連續入住\n\n**藍海天晴（大旺季）**\n\n"
+                  "| 房型 | 5/6 | 每晚價 | 兩晚合計 |\n"
+                  "| 海景二人房 | ○ | 3,200 | 6,400 |\n")
+
+        class AgentSuggest(FakeSuggest):
+            def collect_references(self, classification, **kwargs):
+                refs = super().collect_references(classification, **kwargs)
+                refs.append({"category": "1. 訂房與房況", "origin": "agent",
+                             "format": "flex_room_card.py", "text": report})
+                return refs
+
+        with mock.patch.object(config, "SUGGEST_FLEX_CARD", True):
+            h = self._handler(AgentSuggest())
+        payload = json.loads(h._prod.sent[0][1])
+        flex = payload["suggestions"][0]["flex"]
+        self.assertIsNotNone(flex)
+        self.assertEqual(flex["contents"]["type"], "carousel")
+        self.assertIn("王小明", flex["altText"])
+        self.assertIn("藍海天晴", json.dumps(flex["contents"], ensure_ascii=False))
+
+    def test_doc_refs_default_general_card(self):
+        """refs 無 format 子key -> 預設 flex_general_card.py 通用卡片。"""
+        with mock.patch.object(config, "SUGGEST_FLEX_CARD", True):
+            h = self._handler(FakeSuggest())  # refs 全是 origin=doc(無 format)
+        payload = json.loads(h._prod.sent[0][1])
+        flex = payload["suggestions"][0]["flex"]
+        self.assertIsNotNone(flex)
+        self.assertEqual(flex["type"], "flex")
+        self.assertEqual(flex["contents"]["type"], "bubble")
+        self.assertEqual(flex["contents"]["header"]["contents"][0]["text"], "AI客服回覆")
+        # 通用卡片 body = 第二回的建議回覆(非參考內容)
+        self.assertEqual(flex["contents"]["body"]["contents"][0]["text"], "回覆給王小明")
+
+    def test_agent_ref_without_format_uses_default_general_card(self):
+        """maps.json 分類無 format 子key -> 預設通用卡片(flex_general_card.py)。"""
+        class NoFormatSuggest(FakeSuggest):
+            def collect_references(self, classification, **kwargs):
+                return [{"category": "2. 價格與優惠", "origin": "agent",
+                         "format": "", "text": "海景二人房 每晚 3,200"}]
+
+        with mock.patch.object(config, "SUGGEST_FLEX_CARD", True):
+            h = self._handler(NoFormatSuggest())
+        payload = json.loads(h._prod.sent[0][1])
+        flex = payload["suggestions"][0]["flex"]
+        self.assertIsNotNone(flex)
+        self.assertEqual(flex["contents"]["header"]["contents"][0]["text"], "AI客服回覆")
+        # body 用建議回覆(FakeSuggest: 回覆給王小明), 非 ref 文字
+        self.assertIn("回覆給", flex["contents"]["body"]["contents"][0]["text"])
+
     def test_no_analysis_degrades_to_empty_classification(self):
         h = self._handler(FakeSuggest(), analysis=None)
         payload = json.loads(h._prod.sent[0][1])

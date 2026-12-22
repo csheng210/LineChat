@@ -109,6 +109,86 @@ def _load_line_channel_tokens() -> dict:
 
 
 LINE_CHANNEL_TOKENS = _load_line_channel_tokens()
+# ---- Flex 房況卡片 (SuggestionReplyHandler 直回客人時) ----
+# ON: 第二回參考內容含 room_agent 的房況報告時, 直回客人改用 Flex carousel 卡片
+# (每民宿一個 bubble: 民宿名/房況/房型價格列 + 「確認空房」按鈕)。
+SUGGEST_FLEX_CARD = _bool("SUGGEST_FLEX_CARD", True)
+# 「確認空房」按鈕採 message action: 客人點按 -> 回傳這段文字給官方帳號,
+# 走正常 webhook 管線(不依賴 postback)。
+FLEX_CONFIRM_TEXT = (os.environ.get("FLEX_CONFIRM_TEXT") or "我想確認空房與價格").strip()
+
+
+def _load_flex_image_urls() -> dict:
+    """Flex bubble 頭圖 {民宿名: 圖片URL}: 環境變數 LINE_FLEX_IMAGE_URLS 優先,
+    其次本目錄 flex_images.json(JSON, 不入庫); 未設定回 {}(bubble 用色塊標頭)。"""
+    raw = os.environ.get("LINE_FLEX_IMAGE_URLS") or ""
+    if not raw.strip():
+        side = REPO / "flex_images.json"
+        if side.is_file():
+            try:
+                raw = side.read_text(encoding="utf-8")
+            except OSError:
+                raw = ""
+    if not raw.strip():
+        return {}
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError:
+        print("[config] LINE_FLEX_IMAGE_URLS / flex_images.json 不是合法 JSON, 忽略")
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+FLEX_IMAGE_URLS = _load_flex_image_urls()
+
+
+def _load_flex_booking_urls() -> dict:
+    """Flex「確認訂房」按鈕 {民宿名: 訂房網址}: 環境變數 LINE_FLEX_BOOKING_URLS 優先,
+    其次本目錄 flex_booking_urls.json(不入庫)。比對 精確 -> 互相包含
+    (藍海天晴 <-> 澎湖民宿藍海天晴); 該民宿無網址時按鈕退回 message action。"""
+    raw = os.environ.get("LINE_FLEX_BOOKING_URLS") or ""
+    if not raw.strip():
+        side = REPO / "flex_booking_urls.json"
+        if side.is_file():
+            try:
+                raw = side.read_text(encoding="utf-8")
+            except OSError:
+                raw = ""
+    if not raw.strip():
+        return {}
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError:
+        print("[config] LINE_FLEX_BOOKING_URLS / flex_booking_urls.json 不是合法 JSON, 忽略")
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+FLEX_BOOKING_URLS = _load_flex_booking_urls()
+
+
+def _load_flex_contact_urls() -> dict:
+    """Flex「聯絡我們」按鈕 {民宿名/default: 聯絡網址}: 環境變數 LINE_FLEX_CONTACT_URLS 優先,
+    其次本目錄 flex_contact_urls.json(不入庫)。比對 精確 -> 互相包含 -> "default"。"""
+    raw = os.environ.get("LINE_FLEX_CONTACT_URLS") or ""
+    if not raw.strip():
+        side = REPO / "flex_contact_urls.json"
+        if side.is_file():
+            try:
+                raw = side.read_text(encoding="utf-8")
+            except OSError:
+                raw = ""
+    if not raw.strip():
+        return {}
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError:
+        print("[config] LINE_FLEX_CONTACT_URLS / flex_contact_urls.json 不是合法 JSON, 忽略")
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+FLEX_CONTACT_URLS = _load_flex_contact_urls()
 LINE_REPLY_API_URL = (os.environ.get("LINE_REPLY_API_URL") or "https://api.line.me/v2/bot/message/reply").strip()
 _repo_parent = REPO.parent
 # LineChatActions 根目錄: 開發工作區叫 LineChatActions, 部署目錄(C:\apps\LineChat)叫 actions;

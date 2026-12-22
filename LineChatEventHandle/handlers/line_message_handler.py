@@ -7,6 +7,9 @@ events-line-message 由上游(LINE 網頁端訊息事件)產生, 代表「客人
   3) 掃描 chat_history 的未讀紀錄, 取其「最後一則訊息」內容與步驟1 內容比對;
      命中者以該紀錄的 民宿名(account) + 客人顯示名(person) 作檔名 {民宿名}-{客人顯示名}.json,
      把本次 kafka 收到的訊息存入 chat_line_message_unread。
+     比對不中時(如对话室已讀/未讀徽章未出現的競態)不丟棄: 改用 webhook line_user 的
+     account/person 互相包含解析最近歷史檔往下走; 連歷史檔都解析不到時, 直接以
+     webhook account/person 往下走(下游找不到歷史檔時會顯示產出失敗並通知管理者)。
   4) 發布到 events-line-message-recevied(與 events-line-synced 分開)。
 
 合併窗口內的多則訊息會合併觸發一次同步, 完成後逐則比對寫入, 發布一次。
@@ -104,6 +107,77 @@ def _scan_unread_records(chat_dir):
     return records
 
 
+# chat_history 檔名 {民宿}-{YYYY_MM_DD}-{客人}.json(account lazy、客人 greedy)。
+_CHAT_FILE_RE = re.compile(r"^(.+?)-(\d{4}_\d{2}_\d{2})-(.+)$")
+
+
+def _scan_chat_records(chat_dir):
+    """掃描 chat_history 全部紀錄檔(不限 Unread=true) -> [{account, person, date, fname}]。
+
+    由檔名解析; 供未讀比對不中的 fallback 用(此時未讀對帳可能已把紀錄翻成
+    Unread=false, 只掃未讀紀錄會找不到)。
+    """
+    recs = []
+    try:
+        files = list(chat_dir.glob("*.json"))
+    except Exception:
+        return recs
+    for f in files:
+        m = _CHAT_FILE_RE.match(f.stem)
+        if not m:
+            continue
+        recs.append({"account": m.group(1), "person": m.group(3),
+                     "date": m.group(2), "fname": f.name})
+    return recs
+
+
+def _resolve_fallback_record(chat_dir, account: str, person: str):
+    """未讀比對不中時, 依 line_user 的 account/person 互相包含解析最近一份歷史檔。
+
+    webhook 的 line_user.hotelname 可能是縮寫(藍海天晴 vs 澎湖民宿藍海天晴),
+    客人顯示名也可能與檔名略有差異(陳建聖 vs 陳建聖b), 故採互相包含比對;
+    多份命中取日期最新者; account/person 有一為空或無命中回 None。
+    """
+    account = str(account or "").strip()
+    person = str(person or "").strip()
+    if not account or not person:
+        return None
+
+    def _inc(x, y):
+        return x in y or y in x
+
+    best = None
+    for rec in _scan_chat_records(chat_dir):
+        if _inc(rec["account"], account) and _inc(rec["person"], person):
+            if best is None or rec["date"] > best["date"]:
+                best = rec
+    return best
+
+
+def _match_unread(unread, parsed, chat_dir=None):
+    """webhook 訊息比對未讀紀錄; 不中時 fallback 到 webhook line_user。回傳 (hits, how)。
+
+    hits = [{account, person, fname, ...}]:
+      - 命中: last_content == content 的未讀紀錄;
+      - fallback 1: line_user account/person 互相包含解析到最近歷史檔(chat_dir);
+      - fallback 2: 直接用 webhook account/person 往下走(fname="");
+      - 丟棄: 無命中且 account/person 不全(chat_dir 解析也不可用時)。
+    """
+    content = str(parsed.get("content") or "").strip()
+    hit = [rec for rec in unread if rec.get("last_content") == content]
+    if hit:
+        return hit, ""
+    account = str(parsed.get("account") or "").strip()
+    person = str(parsed.get("person") or "").strip()
+    if chat_dir is not None:
+        rec = _resolve_fallback_record(chat_dir, account, person)
+        if rec:
+            return [rec], "比對不中 -> 解析到歷史檔 " + str(rec.get("fname") or "")
+    if account and person:
+        return [{"account": account, "person": person, "fname": ""}], "比對不中 -> 以 webhook line_user 往下走"
+    return [], ""
+
+
 def _write_unread(account: str, person: str, value: dict) -> str:
     """把本次 kafka 訊息 append 進 chat_line_message_unread 的 list(檔名 {民宿名}-{客人顯示名}.json)。"""
     fname = f"{_fn_safe(account)}-{_fn_safe(person)}.json"
@@ -180,10 +254,12 @@ class LineMessageHandler(SyncTriggerHandler):
             rt = str((((parsed.get("value") or {}).get("message")) or {}).get("reply_token") or "").strip()
             # 客人 userId(line_user.id; 下游 debug 直接回覆的比對鍵)。
             uid = str((((parsed.get("value") or {}).get("line_user")) or {}).get("id") or "").strip()
-            hit = [rec for rec in unread if rec["last_content"] == content]
+            hit, how = _match_unread(unread, parsed, config.CHAT_HISTORY_DIR)
             if not hit:
                 print(f"[unread] 無相符未讀紀錄: content={content!r} (kafka 帳號={parsed['account']}/{parsed['person']})")
                 continue
+            if how:
+                print(f"[unread] {how}: {parsed['account']}/{parsed['person']}")
             for rec in hit:
                 try:
                     fname = _write_unread(rec["account"], rec["person"], parsed["value"])
@@ -192,7 +268,7 @@ class LineMessageHandler(SyncTriggerHandler):
                         "hotelname": rec["account"],
                         "name": rec["person"],
                         "content": content,
-                        "chat_file": rec["fname"],
+                        "chat_file": rec.get("fname") or "",
                         "reply_token": rt,
                         "user_id": uid,
                     })

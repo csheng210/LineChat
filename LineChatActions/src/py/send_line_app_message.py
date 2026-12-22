@@ -139,6 +139,37 @@ def set_clipboard(text: str) -> None:
         win32clipboard.CloseClipboard()
 
 
+def _click_or_focus(elem, what: str = "控制項") -> bool:
+    """點按控制項; 滑鼠游標不可用(鎖螢幕/工作階段切換, SetCursorPos 失敗)時退回 UIA set_focus。
+
+    兩者都失敗回 False(呼叫端降級處理)。
+    """
+    try:
+        elem.click_input()
+        return True
+    except Exception as e:
+        print(f"[警告] {what} click_input 失敗({e}), 改用 set_focus。")
+    try:
+        elem.set_focus()
+        return True
+    except Exception as e:
+        print(f"[錯誤] {what} set_focus 也失敗: {e}")
+        return False
+
+
+def input_desktop_ok() -> bool:
+    """游標可用性前置檢查: 鎖螢幕(Win+L)/工作階段切換後 SetCursorPos 會失敗(error 2),
+    UI 自動化點按必掛; 直接在起點重現同一呼叫偵測。無法判斷時保守視為可用。"""
+    try:
+        import win32api
+        x, y = win32api.GetCursorPos()
+        win32api.SetCursorPos((x, y))
+        return True
+    except Exception as e:
+        print(f"[警告] 游標前置檢查失敗: {e}")
+        return False
+
+
 def find_search_box(win):
     """左上搜尋框: 取 top 最小的 Edit (開對話後訊息輸入框也是 Edit, 位於下方)。"""
     edits = win.descendants(control_type="Edit")
@@ -171,7 +202,8 @@ def search_and_open(win, name: str, wait: float) -> bool:
 
     win.set_focus()
     time.sleep(0.3)
-    box.click_input()
+    if not _click_or_focus(box, "搜尋框"):
+        return False
     time.sleep(0.3)
 
     send_keys("^a")
@@ -273,7 +305,10 @@ def type_message(win, message: str, retries: int = 2) -> bool:
         if box is None:
             print("[錯誤] 找不到訊息輸入框 (Edit)。")
             return False
-        box.click_input()
+        if not _click_or_focus(box, "訊息輸入框"):
+            print(f"[輸入] 點按/聚焦失敗, 重試 {attempt + 1}/{retries} ...")
+            time.sleep(0.5)
+            continue
         time.sleep(0.3)
         fg = _foreground_title()
         if fg != win.window_text():
@@ -406,6 +441,11 @@ def main() -> int:
     if args.no_launch and not line_running():
         print("[錯誤] LINE 未開, 且指定 --no-launch。")
         return 2
+
+    # 鎖螢幕/工作階段切換時游標不可用, 先偵測回 rc=7(呼叫端可稍後重試)。
+    if not input_desktop_ok():
+        print("[錯誤] 游標不可用(螢幕已鎖定或工作階段切換?), UI 自動化無法送出。")
+        return 7
 
     app, win = ensure_line(timeout=args.timeout)
     if win is None:

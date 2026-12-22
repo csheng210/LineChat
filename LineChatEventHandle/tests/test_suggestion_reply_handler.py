@@ -9,6 +9,7 @@ import json
 import sys
 import time
 import unittest
+import urllib.error
 from pathlib import Path
 from unittest import mock
 
@@ -27,6 +28,8 @@ SUG = {
     "ok": True, "basis": [], "caveat": None,
     "chat_file": "藍海天晴-2027-02-16-王小明.json", "error": None,
     "reply_token": "rt-wang", "user_id": "U-wang",
+    "classification": [{"category": "1. 訂房與房況", "score": 75},
+                       {"category": "2. 價格與優惠", "score": 92}],
 }
 EVENT = {"source": "LineChatEventHandle", "at": "2027-01-01T10:00:00+08:00",
          "count": 1, "suggestions": [SUG]}
@@ -59,6 +62,60 @@ class TestBuildLineMessage(unittest.TestCase):
         msg = build_line_message({"content": "hi", "reply": "yo"})
         self.assertIn("民宿名稱: ?", msg)
         self.assertIn("客戶名稱: ?", msg)
+
+    def test_top_classification_line(self):
+        # 得分最高的分類要出現在管理者訊息中(含分數)。
+        msg = build_line_message(SUG)
+        self.assertIn("最高分類: 2. 價格與優惠 (92分)", msg)
+
+    def test_top_classification_no_score(self):
+        msg = build_line_message(dict(SUG, classification=[{"category": "9. 售後服務與客訴"}]))
+        self.assertIn("最高分類: 9. 售後服務與客訴", msg)
+        self.assertNotIn("None", msg)
+
+    def test_top_classification_empty(self):
+        msg = build_line_message({"content": "hi", "reply": "yo"})
+        self.assertIn("最高分類: (無分類)", msg)
+
+
+class TestUnclassifiedNoDirectReply(unittest.TestCase):
+    """最高分類第 11 類/無分類 -> 不直回客人, 只通知管理者。"""
+
+    def _handler(self) -> SuggestionReplyHandler:
+        return SuggestionReplyHandler(producer=None, topics=[config.TOPIC_REPLY_OUT])
+
+    def _run(self, classification):
+        h = self._handler()
+        sent = []
+        h._send_line = lambda text: sent.append(text)
+        with mock.patch.object(config, "DEBUG_SEND_ONLY_SPECIALUSER", True), \
+             mock.patch.object(config, "DEBUG_SEND_ONLY_USER_ID", "U-special"), \
+             mock.patch.object(config, "ALERT_REPLY_SUGGEST_MGR", True), \
+             mock.patch.object(config, "ALERT_LINE_RECIPIENT", "管理者"), \
+             mock.patch.object(h, "_reply_via_token", return_value=True) as rt:
+            h._process([dict(SUG, user_id="U-special", classification=classification)])
+        return rt, sent
+
+    def test_category_11_skips_direct_reply(self):
+        rt, sent = self._run([{"category": "11. 不屬於上面10個分類", "score": 88},
+                              {"category": "2. 價格與優惠", "score": 40}])
+        rt.assert_not_called()
+        self.assertEqual(len(sent), 1)
+        self.assertIn("未直接回覆客人", sent[0])
+        self.assertIn("最高分類: 11. 不屬於上面10個分類 (88分)", sent[0])
+
+    def test_no_classification_skips_direct_reply(self):
+        rt, sent = self._run([])
+        rt.assert_not_called()
+        self.assertEqual(len(sent), 1)
+        self.assertIn("最高分類: (無分類)", sent[0])
+        self.assertIn("未直接回覆客人", sent[0])
+
+    def test_classified_still_direct_replies(self):
+        rt, sent = self._run([{"category": "2. 價格與優惠", "score": 90}])
+        rt.assert_called_once()
+        self.assertEqual(len(sent), 1)
+        self.assertIn("已用 reply token 直接回覆客人", sent[0])
 
 
 class TestHandlerDispatch(unittest.TestCase):
@@ -232,6 +289,101 @@ class TestChannelTokenResolution(unittest.TestCase):
                         side_effect=fake_urlopen):
             h._reply_via_token("rt-1", "hi", "澎湖民宿藍海天晴")
         self.assertEqual(captured.get("auth"), "Bearer t-lanhai")
+
+
+class TestFlexDirectReply(unittest.TestCase):
+    """flex(上游產的 Flex 訊息)存在且 SUGGEST_FLEX_CARD ON: 直回改送 Flex, 失敗退純文字。"""
+
+    FLEX = {"altText": "王小明 房型房況與價格",
+            "contents": {"type": "carousel",
+                         "contents": [{"type": "bubble", "size": "micro"}]}}
+
+    def _handler(self) -> SuggestionReplyHandler:
+        return SuggestionReplyHandler(producer=None, topics=[config.TOPIC_REPLY_OUT])
+
+    class _Resp:
+        status = 200
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    def test_flex_sent_when_available(self):
+        h = self._handler()
+        payloads = []
+
+        def fake_urlopen(req, timeout=None):
+            payloads.append(json.loads(req.data.decode("utf-8")))
+            return self._Resp()
+
+        with mock.patch.object(config, "LINE_CHANNEL_TOKENS", {"藍海天晴": "t-lanhai"}), \
+             mock.patch.object(config, "SUGGEST_FLEX_CARD", True), \
+             mock.patch("handlers.suggestion_reply_handler.urllib.request.urlopen",
+                        side_effect=fake_urlopen):
+            ok = h._reply_via_token("rt-1", "文字回覆", "藍海天晴", flex=self.FLEX)
+        self.assertTrue(ok)
+        self.assertEqual(len(payloads), 1)
+        msg = payloads[0]["messages"][0]
+        self.assertEqual(msg["type"], "flex")
+        self.assertEqual(msg["contents"]["type"], "carousel")
+
+    def test_flex_failure_falls_back_to_text(self):
+        h = self._handler()
+        payloads = []
+        err = urllib.error.HTTPError("https://api.line.me", 400, "bad", {}, None)
+
+        def fake_urlopen(req, timeout=None):
+            payloads.append(json.loads(req.data.decode("utf-8")))
+            if len(payloads) == 1:
+                raise err
+            return self._Resp()
+
+        with mock.patch.object(config, "LINE_CHANNEL_TOKENS", {"藍海天晴": "t-lanhai"}), \
+             mock.patch.object(config, "SUGGEST_FLEX_CARD", True), \
+             mock.patch("handlers.suggestion_reply_handler.urllib.request.urlopen",
+                        side_effect=fake_urlopen):
+            ok = h._reply_via_token("rt-1", "文字回覆", "藍海天晴", flex=self.FLEX)
+        self.assertTrue(ok)
+        self.assertEqual(len(payloads), 2)
+        self.assertEqual(payloads[0]["messages"][0]["type"], "flex")
+        self.assertEqual(payloads[1]["messages"][0], {"type": "text", "text": "文字回覆"})
+
+    def test_flex_flag_off_sends_text_only(self):
+        h = self._handler()
+        payloads = []
+
+        def fake_urlopen(req, timeout=None):
+            payloads.append(json.loads(req.data.decode("utf-8")))
+            return self._Resp()
+
+        with mock.patch.object(config, "LINE_CHANNEL_TOKENS", {"藍海天晴": "t-lanhai"}), \
+             mock.patch.object(config, "SUGGEST_FLEX_CARD", False), \
+             mock.patch("handlers.suggestion_reply_handler.urllib.request.urlopen",
+                        side_effect=fake_urlopen):
+            ok = h._reply_via_token("rt-1", "文字回覆", "藍海天晴", flex=self.FLEX)
+        self.assertTrue(ok)
+        self.assertEqual(len(payloads), 1)
+        self.assertEqual(payloads[0]["messages"][0]["type"], "text")
+
+    def test_try_direct_reply_passes_flex(self):
+        h = self._handler()
+        with mock.patch.object(config, "DEBUG_SEND_ONLY_SPECIALUSER", True), \
+             mock.patch.object(config, "DEBUG_SEND_ONLY_USER_ID", "U-special"), \
+             mock.patch.object(h, "_reply_via_token", return_value=True) as rt:
+            direct = h._try_direct_reply(dict(SUG, user_id="U-special", flex=self.FLEX))
+        self.assertTrue(direct)
+        rt.assert_called_once_with("rt-wang", SUG["reply"], "藍海天晴", flex=self.FLEX)
+
+    def test_try_direct_reply_without_flex_keeps_positional_args(self):
+        h = self._handler()
+        with mock.patch.object(config, "DEBUG_SEND_ONLY_SPECIALUSER", True), \
+             mock.patch.object(config, "DEBUG_SEND_ONLY_USER_ID", "U-special"), \
+             mock.patch.object(h, "_reply_via_token", return_value=True) as rt:
+            direct = h._try_direct_reply(dict(SUG, user_id="U-special"))
+        self.assertTrue(direct)
+        rt.assert_called_once_with("rt-wang", SUG["reply"], "藍海天晴")
 
 
 if __name__ == "__main__":

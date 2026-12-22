@@ -16,10 +16,11 @@ import json
 import re
 import sys
 import time
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 
 import config
+import formats
 from handlers.base import TopicHandler
 
 # LineChatActions 的 python 腳本目錄(跨專案 import chat_vllm_suggest)與 RAG 目錄;
@@ -81,11 +82,11 @@ def _two_round_suggest(mod, anlz, hotel, person, content, *, chat_dir, rag_dir, 
     第二回: mod.suggest_reply 帶入分類 + 分類內容(refs) + pending_question
             (客人最新訊息; 無則用第一回分析的 pending_question)。
 
-    回傳 (result, classification, pending_question); 找不到歷史檔時 result ok=False。
+    回傳 (result, classification, pending_question, refs); 找不到歷史檔時 result ok=False。
     """
     chat_path = mod.resolve_chat_path_by_person(hotel, person, chat_dir=chat_dir)
     if chat_path is None:
-        return {"ok": False, "error": "找不到對應的聊天紀錄檔"}, [], content
+        return {"ok": False, "error": "找不到對應的聊天紀錄檔"}, [], content, []
     analysis = None
     classification = []
     pending = content
@@ -114,7 +115,75 @@ def _two_round_suggest(mod, anlz, hotel, person, content, *, chat_dir, rag_dir, 
         summary=(analysis or {}).get("summary"),
         save_debug=True,
     )
-    return result, classification, pending
+    return result, classification, pending, refs
+
+
+def _build_flex(refs, guest_name: str, pending: str = "", hotel: str = "",
+                reply: str = ""):
+    """依 refs 的 format 子key(maps.json 分類->{agent, ref, format})算繪訊息格式。
+
+    format 是 formats/ 目錄內的格式程式名(例 "flex_room_card.py");
+    取第一個有文字的 ref 交付 formats.render(); maps.json 分類無 format 子key
+    時預設 flex_general_card.py(通用卡片)。算繪失敗或 SUGGEST_FLEX_CARD=OFF
+    回 None(下游降級純文字);
+    各路徑都印 [reply-suggest]/[formats] 日志, 方便排查。
+    """
+    if not refs:
+        return None
+    if not config.SUGGEST_FLEX_CARD:
+        print("[reply-suggest] formats: SUGGEST_FLEX_CARD=OFF, 跳過算繪")
+        return None
+    # 先找有明確 format 的 ref(例 flex_room_card.py); 沒有才取第一個有文字的
+    # ref 用預設通用卡片 flex_general_card.py(maps.json 分類無 format 子key)。
+    target = None
+    for want_fmt in (True, False):
+        for r in refs:
+            if not isinstance(r, dict):
+                continue
+            text = str(r.get("text") or "").strip()
+            if not text:
+                continue
+            fmt = str(r.get("format") or "").strip()
+            if bool(fmt) == want_fmt:
+                target = (r, text, fmt or "flex_general_card.py")
+                break
+        if target:
+            break
+    if not target:
+        print("[reply-suggest] formats: 參考內容皆無文字, 降級純文字")
+        return None
+    r, text, fmt = target
+    # 通用卡片定位為「要回覆客人的內容」: body 用第二回的建議回覆;
+    # (房況卡片等資料型格式仍用參考內容)。無建議回覆時退回參考內容。
+    if fmt == "flex_general_card.py" and str(reply or "").strip():
+        text = str(reply).strip()
+    cat = str(r.get("category") or "")
+    print(f"[reply-suggest] formats: {cat} format={fmt}, 參考內容 {len(text)} 字 -> 算繪中")
+    # 訂房日期: 優先客人提問, 其次 agent 報告矩陣日期; 皆無 -> 今天
+    _frc = formats.load("flex_room_card")
+    checkin, checkout = (_frc.extract_stay_dates(pending) if _frc else ("", ""))
+    if not checkin and _frc:
+        for ar in refs or []:
+            if isinstance(ar, dict) and ar.get("origin") == "agent":
+                checkin, checkout = _frc.extract_stay_dates(ar.get("text"))
+                if checkin:
+                    break
+    if not checkin:
+        checkin = checkout = date.today().isoformat()
+    print(f"[reply-suggest] formats: 訂房日期 from={checkin} to={checkout}")
+    msg = formats.render(fmt, text, guest_name=guest_name,
+                         images=config.FLEX_IMAGE_URLS,
+                         confirm_text=config.FLEX_CONFIRM_TEXT,
+                         booking_urls=config.FLEX_BOOKING_URLS,
+                         checkin=checkin, checkout=checkout,
+                         hotel_name=hotel,
+                         contact_urls=config.FLEX_CONTACT_URLS)
+    if not msg:
+        head = text[:120].replace("\n", " ")
+        print(f"[reply-suggest] formats: {fmt} 算繪失敗/內容認不出來, 降級純文字; 內容開頭: {head}")
+        return None
+    print(f"[reply-suggest] formats: {fmt} 算繪成功")
+    return msg
 
 
 def _parse_pairs(value):
@@ -217,14 +286,14 @@ class MessageReceviedHandler(TopicHandler):
             hotel, person = item["hotelname"], item["name"]
             content = item.get("content", "")
             try:
-                result, classification, pending = _two_round_suggest(
+                result, classification, pending, refs = _two_round_suggest(
                     mod, anlz, hotel, person, content,
                     chat_dir=chat_dir, rag_dir=_RAG_DIR,
                     cls_path=config.CLASSIFICATION_MD,
                 )
             except Exception as e:
                 result = {"ok": False, "error": str(e)}
-                classification, pending = [], content
+                classification, pending, refs = [], content, []
             ok = bool(result.get("parse_ok") or result.get("ok"))
             chat_file = result.get("chat_file") or result.get("source")
             results.append({
@@ -241,6 +310,7 @@ class MessageReceviedHandler(TopicHandler):
                 "reply_token": item.get("reply_token", ""),
                 "user_id": item.get("user_id", ""),
                 "error": result.get("error"),
+                "flex": _build_flex(refs, person, pending, hotel, result.get("reply", "")),
             })
             cats = ", ".join(str(c.get("category")) for c in classification) or "(無分類)"
             print(f"[reply-suggest] {hotel}/{person} -> {chat_file} 分類=[{cats}] reply={'Y' if result.get('reply') else 'N'}")

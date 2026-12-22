@@ -110,11 +110,13 @@ def load_maps(rag_dir):
     def _norm(value):
         """把單一分類的 value 正規化成 {"agent": str, "ref": str}。"""
         if isinstance(value, str):
-            return {"agent": "", "ref": value.strip()}
+            return {"agent": "", "ref": value.strip(), "format": ""}
         if isinstance(value, dict):
             ref = value.get("ref") or value.get("file") or value.get("path") or value.get("文檔") or ""
             agent = value.get("agent") or ""
-            return {"agent": str(agent).strip(), "ref": str(ref).strip()}
+            fmt = value.get("format") or ""
+            return {"agent": str(agent).strip(), "ref": str(ref).strip(),
+                    "format": str(fmt).strip()}
         return None
 
     base_dir = "reference"
@@ -218,7 +220,7 @@ def resolve_agent_url(agent, rag_dir):
 
 
 def build_agent_prompt(category, pending_question, summary):
-    """組送給 agent service 的提示詞。"""
+    """組送給 agent service 的提示詞(附固定輸出格式, 供下游 Flex 卡片解析)。"""
     parts = []
     if category:
         parts.append("問題分類：" + str(category))
@@ -228,6 +230,17 @@ def build_agent_prompt(category, pending_question, summary):
         parts.append("對話摘要：" + str(summary))
     if not parts:
         parts.append(str(category or ""))
+    parts.append(
+        "輸出格式(請嚴格遵守, 供程式解析成卡片):\n"
+        "1. 每家民宿一個分節, 分節標題獨占一行: ## 🏠 民宿名\n"
+        "2. 每節一個表格, 欄位固定為: | 房型 | 日期1 | 日期2 | ... | 價格 |\n"
+        "   - 查詢區間每一天各一欄, 欄位名稱用 M/D (例 5/21、5/22、5/23)\n"
+        "   - 日期欄格內寫「✅ 價格」或「❌ 客滿」(價格含幣別, 例 ✅ NT$2,480)\n"
+        "   - 最後「價格」欄寫該房型的價格區間 (例 NT$1,880~2,280)\n"
+        "   - 三天全客滿的房型可不入表\n"
+        "3. 表格後可各加一行: ❌ 開頭列客滿房型、👉 開頭給推薦\n"
+        "4. 不要更改表格欄位順序與表頭文字; 結尾可附一小段小提醒"
+    )
     return "\n".join(parts).strip()
 
 
@@ -302,7 +315,9 @@ def collect_references(classification, rag_dir=DEFAULT_RAG_DIR, max_refs=3,
         entry = resolve_map_entry(cat, maps) or {}
         agent_name = str(entry.get("agent") or "").strip()
         rec = {"category": cat, "score": _sc(c), "origin": "doc",
-               "agent": agent_name or None, "file": None, "chars": 0, "text": "", "note": ""}
+               "agent": agent_name or None,
+               "format": str(entry.get("format") or "").strip(),
+               "file": None, "chars": 0, "text": "", "note": ""}
 
         # (a) 嘗試 agent 來源
         if agent_name:
@@ -472,7 +487,7 @@ def suggest_reply(chat_arg, *, classification=None, final_status=None,
     result["source"] = chat_path.name
     result["model"] = model
     result["references"] = [
-        {k: r.get(k) for k in ("category", "score", "origin", "agent", "file", "chars", "note")}
+        {k: r.get(k) for k in ("category", "score", "origin", "agent", "format", "file", "chars", "note")}
         for r in refs
     ]
     result["reference_chars"] = sum(len(r.get("text") or "") for r in refs)
