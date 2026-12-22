@@ -11,6 +11,9 @@
 
 LINE 传送走 config.ALERT_LINE_PYTHON/ALERT_LINE_SCRIPT(send_line_app_message.py,
 含 vLLM 截圖驗證), 收件人由 .env 的 ALERT_LINE_RECIPIENT 設定(未設定時跳過 LINE 通知)。
+最高分類為第 11 類(不屬於上面10個分類)或無分類時走「人工處理」流程:
+先用 reply token 通知客人「超出 AI 回覆範圍, 轉為人工處理」(不受 DEBUG 開關限制),
+再 LINE 通知管理者協助回覆(不受 ALERT_REPLY_SUGGEST_MGR 控制)。
 每則事件在背景執行緒處理(LINE UI 操作數秒~数十秒, 不阻塞主迴圈);
 同一事件內多位客人依序送出, 跨事件以鎖序列化(LINE 剪貼簿/焦點會互相搶)。
 """
@@ -26,10 +29,33 @@ import urllib.request
 from datetime import datetime
 
 import config
+import formats
 from handlers.base import TopicHandler
 
 # 單一欄位(最新訊息/建議回覆)在 LINE 訊息中的截斷長度。
 _MAX_FIELD = 300
+
+# 人工處理(第 11 類/無分類): 給客人的轉通知文字(經 reply token 送出)。
+MANUAL_NOTICE_TEXT = ("您好！這個問題超出目前 AI 客服的回覆範圍，已轉為人工處理，"
+                      "管理員會盡快回覆您，造成不便敬請見諒～")
+
+
+def _build_manual_notice_flex(sug: dict) -> dict | None:
+    """人工處理轉通知 -> flex_general_card.py 卡片(body = 轉通知文字)。
+
+    SUGGEST_FLEX_CARD=OFF 或算繪失敗回 None(呼叫端降級純文字通知)。
+    """
+    if not config.SUGGEST_FLEX_CARD:
+        return None
+    flex = formats.render("flex_general_card", MANUAL_NOTICE_TEXT,
+                          guest_name=str(sug.get("name") or "").strip(),
+                          hotel_name=str(sug.get("hotelname") or "").strip(),
+                          contact_urls=config.FLEX_CONTACT_URLS)
+    if flex:
+        print("[reply-suggest:manual] 轉通知 -> flex_general_card.py 算繪成功")
+    else:
+        print("[reply-suggest:manual] 轉通知 -> flex 算繪失敗, 降級純文字")
+    return flex
 
 
 def _decode(value):
@@ -74,7 +100,8 @@ def _top_classification(sug: dict):
 def _is_unclassified(sug: dict) -> bool:
     """最高分類為第 11 類(不屬於上面10個分類)或完全無分類 -> True。
 
-    這種問題模型沒有對應領域的參考內容, 不直回客人, 交管理者人工处理。
+    這種問題模型沒有對應領域的參考內容, 走人工處理流程:
+    reply token 通知客人轉人工 + LINE 通知管理者協助回覆。
     """
     top_cat, _score = _top_classification(sug)
     if not top_cat:
@@ -122,6 +149,38 @@ def build_line_message(sug: dict) -> str:
     ])
 
 
+def build_manual_line_message(sug: dict, notice_ok: bool) -> str:
+    """一組「人工處理」建議 -> 管理者 LINE 訊息本文(純函數, 供測試)。
+
+    notice_ok: 轉人工通知是否已送達客人(reply token 成功); 失敗時改請管理者尽速主動回覆。
+    """
+    hotel = str(sug.get("hotelname") or "").strip() or "?"
+    person = str(sug.get("name") or "").strip() or "?"
+    content = _trunc(sug.get("content")) or "(無)"
+    top_cat, top_score = _top_classification(sug)
+    if top_cat:
+        top_line = "最高分類: " + top_cat + (f" ({top_score}分)" if top_score is not None else "")
+    else:
+        top_line = "最高分類: (無分類)"
+    if notice_ok:
+        notice_line = "客人已收到: 超出 AI 回覆範圍, 轉為人工處理"
+    else:
+        notice_line = "轉人工通知客人失敗(reply token 失效或未帶), 請尽速主動回覆"
+    lines = [
+        "[LINE 人工處理]",
+        f"民宿名稱: {hotel}",
+        f"客戶名稱: {person}",
+        f"客戶最新訊息: {content}",
+        top_line,
+        notice_line,
+        "請協助回覆客人",
+    ]
+    reply = _trunc(sug.get("reply"))
+    if reply:
+        lines.append(f"AI 建議(供參考): {reply}")
+    return "\n".join(lines)
+
+
 class SuggestionReplyHandler(TopicHandler):
     """events-line-reply-suggest: 建議回覆 -> LINE 通知管理者 review。"""
 
@@ -153,18 +212,16 @@ class SuggestionReplyHandler(TopicHandler):
     def _process(self, sugs: list[dict]) -> None:
         """逐組客人處理(跨事件由 _send_lock 序列化)。
 
-        直接回覆客人: DEBUG_SEND_ONLY_SPECIALUSER 為真且 user_id == DEBUG_SEND_ONLY_USER_ID 時,
-        用 reply token 直接回覆客人(成敗皆續行); 但最高分類為第 11 類/無分類時
-        不直回客人, 只通知管理者。
+        最高分類第 11 類/無分類 -> 人工處理(_process_manual): 通知客人轉人工 + 管理者協助回覆。
+        其餘分類(1~10 類): DEBUG_SEND_ONLY_SPECIALUSER=OFF 用 reply token 直接回覆所有客人;
+        =ON 只直接回覆 user_id == DEBUG_SEND_ONLY_USER_ID 的客人(成敗皆續行)。
         建議回覆是否另傳 LINE 通知給管理者, 由 ALERT_REPLY_SUGGEST_MGR 獨立控制(預設 ON)。
         """
         for sug in sugs:
-            unclassified = _is_unclassified(sug)
-            if unclassified:
-                print("[reply-suggest] 最高分類為第 11 類/無分類 -> 不直回客人, 只通知管理者")
-                direct = False
-            else:
-                direct = self._try_direct_reply(sug)
+            if _is_unclassified(sug):
+                self._process_manual(sug)
+                continue
+            direct = self._try_direct_reply(sug)
             if not config.ALERT_REPLY_SUGGEST_MGR:
                 continue
             if not config.ALERT_LINE_RECIPIENT:
@@ -173,30 +230,65 @@ class SuggestionReplyHandler(TopicHandler):
             text = build_line_message(sug)
             if direct:
                 text += "\n(已用 reply token 直接回覆客人)"
-            elif unclassified:
-                text += "\n(分類第 11 類/無分類, 未直接回覆客人)"
             print(f"[reply-suggest] LINE 通知 -> {config.ALERT_LINE_RECIPIENT}:\n{text}")
             with self._send_lock:
                 self._send_line(text)
 
-    def _try_direct_reply(self, sug: dict) -> bool:
-        """Debug 直接回覆: 條件相符且成功用 reply token 回覆客人時回 True(呼叫端於管理者通知加註)。"""
-        if not config.DEBUG_SEND_ONLY_SPECIALUSER:
+    def _process_manual(self, sug: dict) -> None:
+        """人工處理流程: 1) reply token 通知客人「轉為人工處理」; 2) LINE 通知管理者協助回覆。
+
+        管理者通知是人工流程的核心, 不受 ALERT_REPLY_SUGGEST_MGR 開關控制,
+        僅 ALERT_LINE_RECIPIENT 未設定時跳過。
+        """
+        print(f"[reply-suggest] 最高分類為第 11 類/無分類 -> 人工處理: "
+              f"{sug.get('hotelname') or '?'}/{sug.get('name') or '?'}")
+        notice_ok = self._send_manual_notice(sug)
+        if not config.ALERT_LINE_RECIPIENT:
+            print("[reply-suggest] ALERT_LINE_RECIPIENT 未設定(.env), 跳過人工處理 LINE 通知。")
+            return
+        text = build_manual_line_message(sug, notice_ok)
+        print(f"[reply-suggest] 人工處理 LINE 通知 -> {config.ALERT_LINE_RECIPIENT}:\n{text}")
+        with self._send_lock:
+            self._send_line(text)
+
+    def _send_manual_notice(self, sug: dict) -> bool:
+        """人工處理第一步: 用 reply token 通知客人「超出 AI 回覆範圍, 轉為人工處理」。
+
+        與 debug 直回不同, 不受 DEBUG_SEND_ONLY_SPECIALUSER 限制(正式環境的客人也通知);
+        成敗回傳給呼叫端記註到管理者通知(失敗 -> 管理者訊息改請尽速主動回覆)。
+        """
+        rt = str(sug.get("reply_token") or "").strip()
+        hotel = str(sug.get("hotelname") or "")
+        if not rt:
+            print("[reply-suggest:manual] 無 reply_token(事件未帶或已失效), 無法通知客人轉人工")
             return False
+        flex = _build_manual_notice_flex(sug)
+        kwargs = {"flex": flex} if flex else {}
+        ok = self._reply_via_token(rt, MANUAL_NOTICE_TEXT, hotel, **kwargs)
+        print(f"[reply-suggest:manual] 轉人工通知客人 -> {hotel or '?'}/{sug.get('name') or '?'}: "
+              f"{'成功' if ok else '失敗'}")
+        return ok
+
+    def _try_direct_reply(self, sug: dict) -> bool:
+        """AI 直接回覆客人: OFF 回覆所有客人; ON 只回覆 user_id == DEBUG_SEND_ONLY_USER_ID。
+
+        成功用 reply token 回覆時回 True(呼叫端於管理者通知加註)。
+        """
         uid = str(sug.get("user_id") or "").strip()
-        if not uid or uid != config.DEBUG_SEND_ONLY_USER_ID:
+        if config.DEBUG_SEND_ONLY_SPECIALUSER and (
+                not uid or uid != config.DEBUG_SEND_ONLY_USER_ID):
             return False
         reply = str(sug.get("reply") or "").strip()
         if not reply:
-            print("[reply-suggest] debug 直接回覆: 建議回覆為空, 降級回管理者通知")
+            print("[reply-suggest] 直接回覆: 建議回覆為空, 降級回管理者通知")
             return False
         rt = str(sug.get("reply_token") or "").strip()
         flex = sug.get("flex") if isinstance(sug.get("flex"), dict) else None
         kwargs = {"flex": flex} if flex else {}
         if self._reply_via_token(rt, reply, str(sug.get("hotelname") or ""), **kwargs):
-            print(f"[reply-suggest] debug 直接回覆 -> {uid}: 已用 reply token 回覆客人")
+            print(f"[reply-suggest] 直接回覆 -> {uid or '(無 user_id)'}: 已用 reply token 回覆客人")
             return True
-        print(f"[reply-suggest] debug 直接回覆 -> {uid}: reply token 回覆失敗, 降級回管理者通知")
+        print(f"[reply-suggest] 直接回覆 -> {uid or '(無 user_id)'}: reply token 回覆失敗, 降級回管理者通知")
         return False
 
     def _reply_via_token(self, reply_token: str, text: str, hotelname: str = "",

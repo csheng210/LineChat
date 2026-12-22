@@ -539,6 +539,61 @@ def extract_json(text):
     return None
 
 
+# ---- 分類規則: 1-10 類最低分數 ----
+# 1~10 類全部低於此分數時, 把「11. 不屬於上面10個分類」拉成最高分類
+# (下游走人工處理流程: 通知客人轉人工 + 管理者協助回覆)。
+# 讀環境變數 CLASSIFY_MIN_SCORE(LineChatEventHandle/.env, config 以 python-dotenv 載入);
+# <= 0 = 關閉規則。預設 70。
+def _env_int(name, default):
+    try:
+        return int(str(os.environ.get(name, "")).strip() or default)
+    except ValueError:
+        return default
+
+
+CLASSIFY_MIN_SCORE = _env_int("CLASSIFY_MIN_SCORE", 70)
+
+_CAT_NUM_RE = re.compile(r"^\s*(\d+)\s*[.、]")
+
+
+def _cat_num(category):
+    """分類標籤編號: '6. 房間設施與備品' -> 6; 無數字前綴 -> None。"""
+    m = _CAT_NUM_RE.match(str(category or ""))
+    return int(m.group(1)) if m else None
+
+
+def apply_min_score_rule(classification, min_score=None):
+    """1~10 類全部低於 min_score -> 第 11 類拉頂(人工處理)。
+
+    第 11 類分數 = max(自身分數, 1~10 類最高分), 確保下游「最高分類」選到第 11 類;
+    缺第 11 類時補一筆。回傳新清單(分數遞減)。min_score <= 0 / 空清單 / 無 1~10 類 -> 原樣回傳。
+    """
+    if min_score is None:
+        min_score = CLASSIFY_MIN_SCORE
+    if min_score <= 0 or not classification:
+        return classification
+    nums = [_cat_num(c.get("category")) if isinstance(c, dict) else None
+            for c in classification]
+    n10 = [c for c, n in zip(classification, nums)
+           if n is not None and 1 <= n <= 10]
+    if not n10:
+        return classification
+    top10 = max(_to_score(c.get("score")) for c in n10)
+    if top10 >= min_score:
+        return classification
+    idx11 = next((i for i, n in enumerate(nums) if n == 11), None)
+    if idx11 is not None:
+        classification[idx11]["score"] = max(
+            _to_score(classification[idx11].get("score")), top10)
+    else:
+        classification = list(classification) + [
+            {"category": "11. 不屬於上面10個分類", "score": top10}]
+    # 平手時第 11 類優先(同分代表 1~10 類皆未達標, 11 類拉頂)
+    return sorted(classification, key=lambda x: (
+        -_to_score(x.get("score")),
+        0 if _cat_num(x.get("category")) == 11 else 1))
+
+
 def _to_score(v):
     try:
         n = int(round(float(v)))
@@ -607,6 +662,8 @@ def normalize(raw_text, categories):
             for c in cats
         ]
         classification.sort(key=lambda x: -x["score"])
+        # 分類規則: 1~10 類全部低於 CLASSIFY_MIN_SCORE -> 第 11 類拉頂(人工處理)
+        classification = apply_min_score_rule(classification)
 
     top = max(classification, key=lambda x: x["score"]) if classification else None
     return {

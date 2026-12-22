@@ -216,6 +216,24 @@ class TestFlush(unittest.TestCase):
         # body 用建議回覆(FakeSuggest: 回覆給王小明), 非 ref 文字
         self.assertIn("回覆給", flex["contents"]["body"]["contents"][0]["text"])
 
+    def test_empty_ref_doc_falls_back_to_general_card(self):
+        """ref 文檔空白(無文字)但有建議回覆 -> 通用卡片 body = 建議回覆(不再降級純文字)。"""
+        class EmptyDocSuggest(FakeSuggest):
+            def collect_references(self, classification, **kwargs):
+                return [{"category": "10. 行程推薦/租車/船票/機票",
+                         "origin": "doc", "format": "flex_general_card.py",
+                         "file": "10-行程推薦租車船票機票.md", "text": ""}]
+
+        with mock.patch.object(config, "SUGGEST_FLEX_CARD", True):
+            h = self._handler(EmptyDocSuggest())
+        payload = json.loads(h._prod.sent[0][1])
+        flex = payload["suggestions"][0]["flex"]
+        self.assertIsNotNone(flex)
+        self.assertEqual(flex["type"], "flex")
+        self.assertEqual(flex["contents"]["header"]["contents"][0]["text"], "AI客服回覆")
+        # body 用第二回的建議回覆(FakeSuggest: 回覆給王小明)
+        self.assertIn("回覆給", flex["contents"]["body"]["contents"][0]["text"])
+
     def test_no_analysis_degrades_to_empty_classification(self):
         h = self._handler(FakeSuggest(), analysis=None)
         payload = json.loads(h._prod.sent[0][1])

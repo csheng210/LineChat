@@ -78,7 +78,8 @@ python -m venv .venv
 (LINE 剪貼簿/焦点共用); 輸出以 `[reply-suggest]` 前綴印在 `logs/event_handle.log`,
 LINE 截圖存 `logs/reply_suggest_*.png`。
 
-Debug 直回客人(`DEBUG_SEND_ONLY_SPECIALUSER` + `DEBUG_SEND_ONLY_USER_ID`)時,
+AI 直回客人(`DEBUG_SEND_ONLY_SPECIALUSER=OFF` 回覆所有客人;
+`=ON` 只回覆 `DEBUG_SEND_ONLY_USER_ID` 特殊使用者)時,
 訊息格式由 `maps.json` 分類的 `format` 子key 決定(例
 `"1. 訂房與房況": {"agent": "room_agent", "ref": "...", "format": "flex_room_card.py"}`):
 格式程式統一放在 `formats/` 目錄, 各自實作 `render(text, ...) -> LINE 訊息 dict`。
@@ -91,6 +92,19 @@ bubble 頭圖可选: 環境變數 `LINE_FLEX_IMAGE_URLS` 或同目錄 `flex_imag
 「確認訂房」按鈕: `LINE_FLEX_BOOKING_URLS` 或同目錄 `flex_booking_urls.json`
 (`{民宿名: 訂房網址}`, 已 gitignore; 比對 精確->互相包含)有設定的民宿,
 按鈕為 uri action 直接開訂房頁; 無設定的民宿退回 message action「確認空房」。
+
+人工處理(最高分類第 11 類/無分類): 不直回 AI 建議回覆, 改走兩步流程 —
+先用 reply token 通知客人「超出 AI 回覆範圍, 轉為人工處理」(不受 DEBUG 開關限制,
+正式環境的客人也會收到), 再發 `[LINE 人工處理]` 通知管理者協助回覆
+(含 民宿/客戶/最新訊息/最高分類/客人是否已收到轉通知/AI 建議供參考)。
+管理者通知是人工流程核心, 不受 `ALERT_REPLY_SUGGEST_MGR` 開關控制
+(`ALERT_LINE_RECIPIENT` 有設定就必發); 轉通知失敗(reply token 失效或未帶)時
+管理者訊息改為「請尽速主動回覆」。
+
+分類規則(`CLASSIFY_MIN_SCORE`, `.env`, 預設 70; <=0 = 關閉): 1~10 類分數全部低於門檻時,
+「11. 不屬於上面10個分類」拉成最高分類(第 11 類分數 = max(自身分數, 1~10 類最高分)),
+即走上面的人工處理流程。規則套用在 `chat_vllm_anlaysis.normalize`(分類/top_category/
+參考內容/建議回覆全鏈路一致; debug 分析檔存的也是套用完的結果)。
 
 ```powershell
 # 手動发一則測試建議(在 LineChatEventHandle 目錄, 需 EventHandle 執行中)

@@ -18,7 +18,8 @@ sys.path.insert(0, str(REPO))
 
 import config  # noqa: E402
 from handlers.suggestion_reply_handler import (  # noqa: E402
-    SuggestionReplyHandler, build_line_message, _resolve_channel_token,
+    SuggestionReplyHandler, build_line_message, build_manual_line_message,
+    MANUAL_NOTICE_TEXT, _resolve_channel_token,
 )
 
 SUG = {
@@ -78,44 +79,134 @@ class TestBuildLineMessage(unittest.TestCase):
         self.assertIn("最高分類: (無分類)", msg)
 
 
-class TestUnclassifiedNoDirectReply(unittest.TestCase):
-    """最高分類第 11 類/無分類 -> 不直回客人, 只通知管理者。"""
+class TestBuildManualLineMessage(unittest.TestCase):
+    """人工處理管理者訊息(build_manual_line_message)。"""
+
+    def test_fields_and_notice_ok(self):
+        msg = build_manual_line_message(SUG, notice_ok=True)
+        self.assertIn("[LINE 人工處理]", msg)
+        self.assertIn("民宿名稱: 藍海天晴", msg)
+        self.assertIn("客戶名稱: 王小明", msg)
+        self.assertIn("客戶最新訊息:", msg)
+        self.assertIn("最高分類: 2. 價格與優惠 (92分)", msg)
+        self.assertIn("客人已收到", msg)
+        self.assertIn("請協助回覆客人", msg)
+        self.assertIn("AI 建議(供參考):", msg)
+
+    def test_notice_failure_line(self):
+        msg = build_manual_line_message(SUG, notice_ok=False)
+        self.assertIn("請尽速主動回覆", msg)
+        self.assertNotIn("客人已收到", msg)
+
+    def test_no_reply_omits_ai_suggestion(self):
+        msg = build_manual_line_message(dict(SUG, reply=""), notice_ok=True)
+        self.assertNotIn("AI 建議", msg)
+
+    def test_missing_names_and_classification(self):
+        msg = build_manual_line_message({"content": "hi"}, notice_ok=True)
+        self.assertIn("民宿名稱: ?", msg)
+        self.assertIn("客戶名稱: ?", msg)
+        self.assertIn("最高分類: (無分類)", msg)
+
+
+class TestManualHandoff(unittest.TestCase):
+    """最高分類第 11 類/無分類 -> 人工處理: 通知客人轉人工 + 管理者協助回覆。"""
 
     def _handler(self) -> SuggestionReplyHandler:
         return SuggestionReplyHandler(producer=None, topics=[config.TOPIC_REPLY_OUT])
 
-    def _run(self, classification):
+    def _run(self, classification, *, notice_ok=True, mgr_flag=True, recipient="管理者"):
         h = self._handler()
         sent = []
         h._send_line = lambda text: sent.append(text)
         with mock.patch.object(config, "DEBUG_SEND_ONLY_SPECIALUSER", True), \
              mock.patch.object(config, "DEBUG_SEND_ONLY_USER_ID", "U-special"), \
-             mock.patch.object(config, "ALERT_REPLY_SUGGEST_MGR", True), \
-             mock.patch.object(config, "ALERT_LINE_RECIPIENT", "管理者"), \
-             mock.patch.object(h, "_reply_via_token", return_value=True) as rt:
+             mock.patch.object(config, "ALERT_REPLY_SUGGEST_MGR", mgr_flag), \
+             mock.patch.object(config, "ALERT_LINE_RECIPIENT", recipient), \
+             mock.patch.object(h, "_reply_via_token", return_value=notice_ok) as rt:
             h._process([dict(SUG, user_id="U-special", classification=classification)])
         return rt, sent
 
-    def test_category_11_skips_direct_reply(self):
+    def test_category_11_notice_and_manager(self):
         rt, sent = self._run([{"category": "11. 不屬於上面10個分類", "score": 88},
                               {"category": "2. 價格與優惠", "score": 40}])
-        rt.assert_not_called()
+        rt.assert_called_once()
+        self.assertEqual(rt.call_args[0][1], MANUAL_NOTICE_TEXT)
         self.assertEqual(len(sent), 1)
-        self.assertIn("未直接回覆客人", sent[0])
+        self.assertIn("[LINE 人工處理]", sent[0])
         self.assertIn("最高分類: 11. 不屬於上面10個分類 (88分)", sent[0])
+        self.assertIn("客人已收到", sent[0])
+        self.assertIn("請協助回覆客人", sent[0])
 
-    def test_no_classification_skips_direct_reply(self):
+    def test_no_classification_notice_and_manager(self):
         rt, sent = self._run([])
-        rt.assert_not_called()
+        rt.assert_called_once()
         self.assertEqual(len(sent), 1)
         self.assertIn("最高分類: (無分類)", sent[0])
-        self.assertIn("未直接回覆客人", sent[0])
+        self.assertIn("客人已收到", sent[0])
+
+    def test_notice_failure_marked_for_manager(self):
+        rt, sent = self._run([{"category": "11. 不屬於上面10個分類", "score": 88}],
+                             notice_ok=False)
+        rt.assert_called_once()
+        self.assertIn("請尽速主動回覆", sent[0])
+
+    def test_manual_ignores_mgr_alert_flag_off(self):
+        # 人工處理通知是流程核心, 不受 ALERT_REPLY_SUGGEST_MGR 開關控制。
+        rt, sent = self._run([{"category": "11. 不屬於上面10個分類", "score": 88}],
+                             mgr_flag=False)
+        rt.assert_called_once()
+        self.assertEqual(len(sent), 1)
+
+    def test_manual_skips_line_when_no_recipient(self):
+        rt, sent = self._run([{"category": "11. 不屬於上面10個分類", "score": 88}],
+                             recipient="")
+        rt.assert_called_once()  # 客人轉通知仍送
+        self.assertEqual(sent, [])
 
     def test_classified_still_direct_replies(self):
         rt, sent = self._run([{"category": "2. 價格與優惠", "score": 90}])
         rt.assert_called_once()
         self.assertEqual(len(sent), 1)
         self.assertIn("已用 reply token 直接回覆客人", sent[0])
+        self.assertNotIn("[LINE 人工處理]", sent[0])
+
+
+class TestSendManualNotice(unittest.TestCase):
+    def test_missing_reply_token_fails(self):
+        h = SuggestionReplyHandler(producer=None, topics=[config.TOPIC_REPLY_OUT])
+        with mock.patch.object(h, "_reply_via_token") as rt:
+            ok = h._send_manual_notice({"reply_token": "  ", "hotelname": "H", "name": "P"})
+        self.assertFalse(ok)
+        rt.assert_not_called()
+
+    def test_success_uses_notice_text(self):
+        h = SuggestionReplyHandler(producer=None, topics=[config.TOPIC_REPLY_OUT])
+        with mock.patch.object(h, "_reply_via_token", return_value=True) as rt:
+            ok = h._send_manual_notice({"reply_token": "rt-1", "hotelname": "藍海天晴", "name": "P"})
+        self.assertTrue(ok)
+        self.assertEqual(rt.call_args[0][1], MANUAL_NOTICE_TEXT)
+
+    def test_notice_uses_flex_general_card(self):
+        # SUGGEST_FLEX_CARD ON -> 轉人工通知以 flex_general_card.py 卡片送出。
+        h = SuggestionReplyHandler(producer=None, topics=[config.TOPIC_REPLY_OUT])
+        with mock.patch.object(h, "_reply_via_token", return_value=True) as rt, \
+             mock.patch.object(config, "SUGGEST_FLEX_CARD", True):
+            ok = h._send_manual_notice({"reply_token": "rt-1", "hotelname": "藍海天晴", "name": "P"})
+        self.assertTrue(ok)
+        flex = rt.call_args.kwargs.get("flex")
+        self.assertIsNotNone(flex)
+        self.assertEqual(flex.get("type"), "flex")
+        self.assertIn(MANUAL_NOTICE_TEXT, json.dumps(flex, ensure_ascii=False))
+
+    def test_notice_flex_off_plain_text(self):
+        # SUGGEST_FLEX_CARD OFF -> 不帶 flex, 純文字通知。
+        h = SuggestionReplyHandler(producer=None, topics=[config.TOPIC_REPLY_OUT])
+        with mock.patch.object(h, "_reply_via_token", return_value=True) as rt, \
+             mock.patch.object(config, "SUGGEST_FLEX_CARD", False):
+            ok = h._send_manual_notice({"reply_token": "rt-1", "hotelname": "藍海天晴", "name": "P"})
+        self.assertTrue(ok)
+        self.assertNotIn("flex", rt.call_args.kwargs)
 
 
 class TestHandlerDispatch(unittest.TestCase):
@@ -229,17 +320,29 @@ class TestDebugDirectReply(unittest.TestCase):
         rt.assert_not_called()
         self.assertEqual(len(sent), 1)
 
-    def test_flag_off_goes_to_manager(self):
+    def test_flag_off_replies_any_user(self):
+        # OFF = AI 回覆模式: 所有客人一律用 reply token 直接回覆(不限 user_id)。
         h = self._handler()
         sent = []
         h._send_line = lambda text: sent.append(text)
         with mock.patch.object(config, "DEBUG_SEND_ONLY_SPECIALUSER", False), \
-             mock.patch.object(config, "DEBUG_SEND_ONLY_USER_ID", "U-wang"), \
+             mock.patch.object(config, "ALERT_REPLY_SUGGEST_MGR", True), \
              mock.patch.object(config, "ALERT_LINE_RECIPIENT", "管理者"), \
-             mock.patch.object(h, "_reply_via_token") as rt:
-            h._process([dict(SUG, user_id="U-wang")])
-        rt.assert_not_called()
+             mock.patch.object(h, "_reply_via_token", return_value=True) as rt:
+            h._process([dict(SUG, user_id="U-anyone")])
+        rt.assert_called_once()
         self.assertEqual(len(sent), 1)
+        self.assertIn("已用 reply token 直接回覆客人", sent[0])
+
+    def test_flag_off_replies_even_without_user_id(self):
+        # OFF 且事件未帶 user_id: 仍以 reply token 直回(reply token 纔是回覆依據)。
+        h = self._handler()
+        h._send_line = mock.Mock()
+        with mock.patch.object(config, "DEBUG_SEND_ONLY_SPECIALUSER", False), \
+             mock.patch.object(config, "ALERT_REPLY_SUGGEST_MGR", False), \
+             mock.patch.object(h, "_reply_via_token", return_value=True) as rt:
+            h._process([dict(SUG, user_id="")])
+        rt.assert_called_once()
 
     def test_reply_via_token_missing_token_or_text_fails(self):
         h = self._handler()

@@ -77,7 +77,8 @@ ALERT_PENDING_SLIP = _bool("ALERT_PENDING_SLIP", True)
 ALERT_LINE_TIMEOUT_S = _int("ALERT_LINE_TIMEOUT_S", 240)
 
 # ---- Debug: 特殊使用者直接回覆 (SuggestionReplyHandler) ----
-# ON 且事件 user_id == DEBUG_SEND_ONLY_USER_ID: 用 reply token 直接回覆客人(Messaging API reply)。
+# ON: 事件 user_id == DEBUG_SEND_ONLY_USER_ID 時才用 reply token 直接回覆客人;
+# OFF: 所有客人一律用 reply token 直接回覆(AI 回覆模式)。
 # 是否另傳建議回覆給管理者由 ALERT_REPLY_SUGGEST_MGR 獨立控制。
 DEBUG_SEND_ONLY_SPECIALUSER = _bool("DEBUG_SEND_ONLY_SPECIALUSER", False)
 DEBUG_SEND_ONLY_USER_ID = (os.environ.get("DEBUG_SEND_ONLY_USER_ID") or "").strip()

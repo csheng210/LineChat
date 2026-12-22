@@ -1,5 +1,5 @@
 {
-  "_comment": "問題分類 -> 參考文檔。key 請與 民宿客服問題分類.md 的 ## 標題完全一致; value 為相對於本檔的檔名(或含子目錄路径)。format(選填): 參考內容的訊息格式程式名(LineChatEventHandle/formats/ 目錄), 例 flex_room_card.py; 無則預設 flex_general_card.py。",
+  "_comment": "問題分類 -> 參考文檔。key 請與 民宿客服問題分類.md 的 ## 標題完全一致; value 為相對於本檔的檔名(或含子目錄路径)。format(選填): 參考內容的訊息格式程式名(LineChatEventHandle/formats/ 目錄), 例 flex_room_card.py; 無則預設 flex_general_card.py。第 11 類(不屬於上面10個分類)命中時走人工處理流程(SuggestionReplyHandler: reply token 通知客人轉人工 + LINE 通知管理者協助回覆)。",
   "baseDir": "reference",
   "map": {
     "1. 訂房與房況": {

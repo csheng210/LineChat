@@ -150,6 +150,15 @@ def _build_flex(refs, guest_name: str, pending: str = "", hotel: str = "",
         if target:
             break
     if not target:
+        # ref 文檔空白(例 09/10 參考 md 尚未填內容)但有建議回覆:
+        # 通用卡片 body 本來就是建議回覆, 不依賴參考內容 -> 用 reply 算繪。
+        # (資料型格式如 flex_room_card 仍需 ref 內容, 不在此fallback。)
+        r0 = refs[0] if refs and isinstance(refs[0], dict) else {}
+        fmt0 = str(r0.get("format") or "").strip() or "flex_general_card.py"
+        if fmt0 == "flex_general_card.py" and str(reply or "").strip():
+            target = (r0, str(reply).strip(), fmt0)
+            print("[reply-suggest] formats: 參考內容無文字, 改用建議回覆算繪通用卡片")
+    if not target:
         print("[reply-suggest] formats: 參考內容皆無文字, 降級純文字")
         return None
     r, text, fmt = target
