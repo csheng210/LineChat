@@ -61,6 +61,18 @@ async function scrapeDialog(frame) {
       return '';
     };
     const TIME_RE = /(上午|下午|AM|PM)?\s*\d{1,2}:\d{2}/i;
+    // 我方/對方判定: 與 chat_history.mjs 主聊天 scrape 一致(chat-reverse class / row-reverse 版面)。
+    // 對話框同樣會顯示我方訊息; 舊版全部硬記 sender=客人, 使我方 AI 回覆被誤歸客人端。
+    const isSelfRow = (el) => {
+      const cls = `${el.className || ''}`;
+      let layout = false;
+      try {
+        const rcs = getComputedStyle(el);
+        if (rcs.flexDirection === 'row-reverse' || rcs.justifyContent === 'flex-end' ||
+            rcs.textAlign === 'right') layout = true;
+      } catch (e) { /* 取樣失敗不影響其他列 */ }
+      return /\bchat-reverse\b/.test(cls) || layout;
+    };
     const dlg = document.querySelector('#unread-message');
     if (!dlg) return null;
     const name = norm(dlg.querySelector('.text-truncate-box')?.textContent);
@@ -102,14 +114,16 @@ async function scrapeDialog(frame) {
           else main.querySelectorAll('img').forEach(pushImg);
           imageUrl = urls.join(',');
         }
+        const self = isSelfRow(chat);
         messages.push({
-          content, date, read: false, sender: name, time, type,
+          content, date, read: self ? false : null,
+          sender: self ? (account || name) : name, time, type,
           sticker_url: stickerUrl, sticker_info: '', image_url: imageUrl, image_info: '', image_local: '',
         });
       }
     }
     return { name, messages };
-  }, { nowIso: new Date().toISOString() }), EVAL_TIMEOUT_MS, 'scrapeDialog');
+  }, { nowIso: new Date().toISOString(), account: accountName }), EVAL_TIMEOUT_MS, 'scrapeDialog');
 }
 
 function buildRecord(accountName, personName, messages) {
@@ -216,7 +230,7 @@ async function previewOne(ctx, page, frame, listSel, rowIndex, roomName, account
   await dlgFrame.locator('#unread-message').first().waitFor({ state: 'visible', timeout: 8000 });
   await sleep(500);
 
-  const data = await scrapeDialog(dlgFrame);
+  const data = await scrapeDialog(dlgFrame, accountName);
   if (data) await downloadImageAssets(page, data.messages, `${accountName}-${roomName}`).catch(() => {});
 
   await dlgFrame.evaluate(() => {
