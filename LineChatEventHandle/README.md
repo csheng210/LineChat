@@ -106,6 +106,12 @@ AI 直回客人(`DEBUG_SEND_ONLY_SPECIALUSER=OFF` 回覆所有客人;
 以建議回覆作 body(與管理者收到的建議回覆同內容, 避免原始報告過長),
 footer 有訂房網址的民宿會多一個「線上訂房」uri 按鈕(帶入住/離開日期);
 `FLEX_ROOM_SUMMARY=OFF` 或無建議回覆時仍用 room_agent 原始報告算繪房況卡片。
+第 5 類(位置與交通停車)的 format 為 `flex_position_card.py`: 把參考文檔
+`05-位置與交通停車.md` 算繪成**位置輪播卡片**(左右滑動檢視三家民宿,
+第 1 頁 = 當下聊天的民宿, 其餘維持文件順序; 每頁 = 外觀照 hero(取自
+flex_images.json) + 民宿名稱 + 地址/位置簡介(截斷 72 字) + 「Google 導航」
+uri 按鈕; 文檔無 google 位置時以地址包 Google Maps 搜尋網址; 解析不到
+任何民宿段回 None 降級純文字)。
 bubble 頭圖可选: 環境變數 `LINE_FLEX_IMAGE_URLS` 或同目錄 `flex_images.json`
 (`{民宿名: 圖片URL}`, 已 gitignore); 未設定時用色塊標頭。
 「確認訂房」按鈕: `LINE_FLEX_BOOKING_URLS` 或同目錄 `flex_booking_urls.json`

@@ -25,7 +25,7 @@
     "5. 位置與交通停車": {
       "agent":"",
       "ref":"05-位置與交通停車.md",
-      "format":"flex_general_card.py"
+      "format":"flex_position_card.py"
     },
     "6. 房間設施與備品": {
       "agent":"",
