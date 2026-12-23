@@ -53,6 +53,19 @@ TOPIC_OUT = os.environ.get("KAFKA_TOPIC_OUT", "events-line-synced")
 TOPIC_MESSAGE_OUT = os.environ.get("KAFKA_TOPIC_MESSAGE_OUT", "events-line-message-recevied")
 # events-line-message-recevied 處理後, 建議回覆發布的 topic。
 TOPIC_REPLY_OUT = os.environ.get("KAFKA_TOPIC_REPLY_OUT", "events-line-reply-suggest")
+# 空內容訊息(貼圖/媒體)的 pending 標籤: 上游事件 message 只帶 content/reply_token,
+# 無 type 欄位, 以「content 空 + reply_token」推定為貼圖/媒體訊息;
+# 下游(管理者通知/第二回 pending_question)以此標籤顯示, 讓模型搭配最近聊天脈絡判斷。
+MEDIA_PENDING_LABEL = "[貼圖/媒體]"
+# step0 貼圖短路回覆文字: pending 為貼圖且 sticker_info 語意為單純正向
+# (感謝/讚美/道別等, 無疑問/存疑关键词) -> 直接簡短回覆, 不進問題分類程序;
+# 語意疑問/存疑或無法判斷仍走分類流程。
+STICKER_SIMPLE_REPLY = os.environ.get(
+    "STICKER_SIMPLE_REPLY", "感謝你的詢問, 若還有其他問題的話,別客氣喔")
+# step0 新鲜度守卫: 媒体列距今超过此分钟数视为旧贴图列(新 pending 未入档),
+# 语意不可信 -> 不短路, 交给分类流程。
+STICKER_STEP0_MAX_AGE_MINUTES = int(
+    os.environ.get("STICKER_STEP0_MAX_AGE_MINUTES", "15"))
 # ExpediaSync watcher 發布的 EPC 訂單事件 topic(new_booking / cancellation)。
 TOPIC_EPC_BOOKING = os.environ.get("KAFKA_TOPIC_EPC_BOOKING", "events-epc-booking")
 # EPC 告警 topics: manual_action_required(人工處理)與 watcher 運維狀態(session_expired 等)。

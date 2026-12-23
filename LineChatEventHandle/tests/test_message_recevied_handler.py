@@ -6,6 +6,7 @@ r"""tests/test_message_recevied_handler.py - MessageReceviedHandler 的純邏輯
 from __future__ import annotations
 
 import json
+from datetime import datetime
 import sys
 import tempfile
 import unittest
@@ -411,3 +412,90 @@ class TestAugmentChatWithPending(unittest.TestCase):
             out, aug = mrh._augment_chat_with_pending(f, "person", "新问题")
             self.assertFalse(aug)
             self.assertEqual(out, f)
+
+
+class TestStep0StickerQuickReply(unittest.TestCase):
+    """step0 貼圖短路: 語意單純正向 -> 直接簡短回覆, 不進分類/第二回。"""
+
+    def _chat_file(self, root: Path, last_msg: dict) -> Path:
+        last_msg = dict(last_msg)
+        last_msg.setdefault("date", datetime.now().strftime("%Y/%m/%d"))
+        last_msg.setdefault("time", datetime.now().strftime("%H:%M"))
+        data = {"account": "藍海天晴", "person": "王小明",
+                "messages": [{"sender": "藍海天晴", "content": "您好", "type": "text"},
+                             last_msg]}
+        f = root / "藍海天晴-王小明.json"
+        f.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        return f
+
+    def test_helper_positive_question_unknown(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            f = self._chat_file(root, {"sender": "王小明", "content": "",
+                                       "type": "sticker",
+                                       "sticker_info": "對話意圖:**開心、讚美、慶幸**(覺得太棒了)"})
+            self.assertEqual(mrh._step0_sticker_simple_reply(f, "王小明"),
+                             config.STICKER_SIMPLE_REPLY)
+            f2 = self._chat_file(root, {"sender": "王小明", "content": "",
+                                        "type": "sticker",
+                                        "sticker_info": "對話意圖:疑問、存疑(對回覆有疑問)"})
+            self.assertIsNone(mrh._step0_sticker_simple_reply(f2, "王小明"))
+            f3 = self._chat_file(root, {"sender": "王小明", "content": "",
+                                        "type": "sticker", "sticker_info": ""})
+            self.assertIsNone(mrh._step0_sticker_simple_reply(f3, "王小明"))
+            f4 = self._chat_file(root, {"sender": "藍海天晴", "content": "已回覆",
+                                        "type": "text"})
+            self.assertIsNone(mrh._step0_sticker_simple_reply(f4, "王小明"))
+            f5 = self._chat_file(root, {"sender": "王小明", "content": "掰掰",
+                                        "type": "text"})
+            self.assertIsNone(mrh._step0_sticker_simple_reply(f5, "王小明"))
+            # 旧贴图列(超过新鲜度窗口) -> 不短路, 交给分类流程
+            from datetime import datetime, timedelta
+            old_dt = datetime.now() - timedelta(minutes=60)
+            f6 = self._chat_file(root, {
+                "sender": "王小明", "content": "", "type": "sticker",
+                "sticker_info": "對話意圖:感謝、開心",
+                "date": old_dt.strftime("%Y/%m/%d"),
+                "time": old_dt.strftime("%H:%M")})
+            self.assertIsNone(mrh._step0_sticker_simple_reply(f6, "王小明"))
+
+    def test_pipeline_short_circuits(self):
+        with tempfile.TemporaryDirectory() as d:
+            f = self._chat_file(Path(d), {"sender": "王小明", "content": "",
+                                          "type": "sticker",
+                                          "sticker_info": "對話意圖:感謝、開心"})
+
+            class S(FakeSuggest):
+                def resolve_chat_path_by_person(self, hotelname, name, chat_dir=None):
+                    return f
+
+            class A(FakeAnalysis):
+                calls = 0
+
+                def analyze_chat_file(self, *a, **k):
+                    A.calls += 1
+                    return super().analyze_chat_file(*a, **k)
+
+            A.calls = 0
+            suggest, anlz = S(), A()
+            prod = FakeProducer()
+            h = MessageReceviedHandler(producer=prod, topics=[config.TOPIC_MESSAGE_OUT])
+            h._prod = prod
+            ev = {"source": "t", "topics": ["events-line-message"], "ok": True,
+                  "unreadFiles": ["藍海天晴-王小明.json"],
+                  "matches": [{"hotelname": "藍海天晴", "name": "王小明",
+                               "content": config.MEDIA_PENDING_LABEL,
+                               "reply_token": "rt-s", "user_id": "U-w"}]}
+            with mock.patch.object(mrh, "_load_suggest", return_value=suggest), \
+                 mock.patch.object(mrh, "_load_analysis", return_value=anlz):
+                h.ingest(ev, config.TOPIC_MESSAGE_OUT)
+                h._due_at = 0
+                h.flush_due()
+            self.assertEqual(A.calls, 0)          # 第一回分類未執行
+            self.assertEqual(suggest.calls, [])   # 第二回未執行
+            self.assertEqual(len(prod.sent), 1)
+            payload = json.loads(prod.sent[0][1])
+            s0 = payload["suggestions"][0]
+            self.assertEqual(s0["reply"], config.STICKER_SIMPLE_REPLY)
+            self.assertEqual(s0["classification"][0]["category"], "11. 聊天貼圖回覆")
+            self.assertEqual(s0["pending_question"], config.MEDIA_PENDING_LABEL)

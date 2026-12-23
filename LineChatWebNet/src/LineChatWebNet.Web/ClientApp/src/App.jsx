@@ -55,6 +55,26 @@ function fmtSyncSummary(msg) {
   return txt
 }
 
+// 聊天檔名 {帳號}-{日期}-{客人}.json: 同步時同 {帳號,客人} 的舊日期檔會合併進新日期檔,
+// 舊檔被 prune 刪除(Actions sync_flow)。前端保留舊 selected 名稱會 404,
+// 故同步後用同 {帳號,客人} 的新檔名重映射選取; 找不到再清除選取。
+function chatNameKey(name) {
+  const m = /^(.*)-(\d{4}_\d{2}_\d{2})-(.*)\.json$/.exec(name || '')
+  return m ? { acc: m[1], person: m[3] } : null
+}
+
+function remapSelectedId(oldName, ids) {
+  const list = ids || []
+  if (list.includes(oldName)) return oldName
+  const k = chatNameKey(oldName)
+  if (!k) return null
+  for (const id of list) {
+    const k2 = chatNameKey(id)
+    if (k2 && k2.acc === k.acc && k2.person === k.person) return id
+  }
+  return null
+}
+
 // 從分析的摘要表格抓「N. 分類」的編號, 組成分類清單(已結案時 classification 是空的)。
 function categoriesFromSummary(md) {
   const table = parseMarkdownTable(md)
@@ -64,7 +84,7 @@ function categoriesFromSummary(md) {
   for (const row of table.rows) {
     for (const m of String(row[0] || '').matchAll(/(\d{1,2})\s*\./g)) {
       const n = Number(m[1])
-      if (n >= 1 && n <= 11 && !seen.has(n)) {
+      if (n >= 1 && n <= 12 && !seen.has(n)) {
         seen.add(n)
         nums.push(n)
       }
@@ -226,9 +246,11 @@ function App() {
       setTotal(data.total)
       setHasMore(data.hasMore)
       if (scrollRef.current) scrollRef.current.scrollTop = 0
+      return (data.chats || []).map((c) => c.id)
     } catch (err) {
       if (id !== reqRef.current) return
       setError('無法取得聊天列表: ' + err.message)
+      return null
     } finally {
       if (id === reqRef.current) setLoadingFirst(false)
     }
@@ -353,7 +375,9 @@ function App() {
     } catch {
       /* 忽略 */
     }
-    await loadFirstPage()
+    const ids = await loadFirstPage()
+    // 同步可能把目前選取對話的舊日期檔合併進新日期檔並刪除舊檔: 按 {帳號,客人} 重映射。
+    setSelected((prev) => (prev == null ? null : remapSelectedId(prev, ids)))
     await loadLatest()
     // 同步後重載聊天清單與聊天紀錄: 保留目前選取的對話, 用 detailNonce 觸發其內容重新載入
     // (聊天紀錄的 useEffect 依賴 [selected, detailNonce], bump 後會重抓; 未選取時自動略過)

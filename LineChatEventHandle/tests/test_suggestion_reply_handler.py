@@ -111,7 +111,7 @@ class TestBuildManualLineMessage(unittest.TestCase):
 
 
 class TestManualHandoff(unittest.TestCase):
-    """最高分類第 11 類/無分類 -> 人工處理: 通知客人轉人工 + 管理者協助回覆。"""
+    """最高分類第 12 類/無分類 -> 人工處理: 通知客人轉人工 + 管理者協助回覆。"""
 
     def _handler(self) -> SuggestionReplyHandler:
         return SuggestionReplyHandler(producer=None, topics=[config.TOPIC_REPLY_OUT])
@@ -128,14 +128,14 @@ class TestManualHandoff(unittest.TestCase):
             h._process([dict(SUG, user_id="U-special", classification=classification)])
         return rt, sent
 
-    def test_category_11_notice_and_manager(self):
-        rt, sent = self._run([{"category": "11. 不屬於上面10個分類", "score": 88},
+    def test_category_12_notice_and_manager(self):
+        rt, sent = self._run([{"category": "12. 其他不屬於上面11個分類", "score": 88},
                               {"category": "2. 價格與優惠", "score": 40}])
         rt.assert_called_once()
         self.assertEqual(rt.call_args[0][1], MANUAL_NOTICE_TEXT)
         self.assertEqual(len(sent), 3)
         self.assertIn("[LINE 人工處理]", sent[0])
-        self.assertIn("最高分類: 11. 不屬於上面10個分類 (88分)", sent[0])
+        self.assertIn("最高分類: 12. 其他不屬於上面11個分類 (88分)", sent[0])
         self.assertIn("客人已收到", sent[0])
         self.assertIn("請協助回覆客人", sent[0])
         self.assertIn("reply token", sent[2])
@@ -148,20 +148,20 @@ class TestManualHandoff(unittest.TestCase):
         self.assertIn("客人已收到", sent[0])
 
     def test_notice_failure_marked_for_manager(self):
-        rt, sent = self._run([{"category": "11. 不屬於上面10個分類", "score": 88}],
+        rt, sent = self._run([{"category": "12. 其他不屬於上面11個分類", "score": 88}],
                              notice_ok=False)
         rt.assert_called_once()
         self.assertIn("請尽速主動回覆", sent[2])
 
     def test_manual_ignores_mgr_alert_flag_off(self):
         # 人工處理通知是流程核心, 不受 ALERT_REPLY_SUGGEST_MGR 開關控制。
-        rt, sent = self._run([{"category": "11. 不屬於上面10個分類", "score": 88}],
+        rt, sent = self._run([{"category": "12. 其他不屬於上面11個分類", "score": 88}],
                              mgr_flag=False)
         rt.assert_called_once()
         self.assertEqual(len(sent), 3)
 
     def test_manual_skips_line_when_no_recipient(self):
-        rt, sent = self._run([{"category": "11. 不屬於上面10個分類", "score": 88}],
+        rt, sent = self._run([{"category": "12. 其他不屬於上面11個分類", "score": 88}],
                              recipient="")
         rt.assert_called_once()  # 客人轉通知仍送
         self.assertEqual(sent, [])
@@ -202,7 +202,7 @@ class TestManagerThreeMessages(unittest.TestCase):
         self.assertIn("reply token", extra2)
 
     def test_manual_three_messages(self):
-        sent = self._run([{"category": "11. 不屬於上面10個分類", "score": 88}])
+        sent = self._run([{"category": "12. 其他不屬於上面11個分類", "score": 88}])
         self.assertEqual(len(sent), 3)
         self.assertIn("[LINE 人工處理]", sent[0])
         self.assertIn("請協助回覆客人", sent[0])
@@ -210,7 +210,7 @@ class TestManagerThreeMessages(unittest.TestCase):
         self.assertIn("reply token", sent[2])
 
     def test_manual_notice_failure_recorded(self):
-        sent = self._run([{"category": "11. 不屬於上面10個分類", "score": 88}],
+        sent = self._run([{"category": "12. 其他不屬於上面11個分類", "score": 88}],
                          reply_ok=False)
         self.assertEqual(len(sent), 3)
         self.assertIn("請尽速主動回覆", sent[2])

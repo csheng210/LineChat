@@ -324,7 +324,7 @@ function categoriesFromSummary(md) {
   for (const row of table.rows) {
     for (const m of String(row[0] || '').matchAll(/(\d{1,2})\s*\./g)) {
       const n = Number(m[1]);
-      if (n >= 1 && n <= 11 && !seen.has(n)) { seen.add(n); nums.push(n); }
+      if (n >= 1 && n <= 12 && !seen.has(n)) { seen.add(n); nums.push(n); }
     }
   }
   return nums.slice(0, 3).map((n, i) => ({ category: n + '. (依摘要归类)', score: 80 - i * 10 }));

@@ -115,11 +115,21 @@ def _augment_chat_with_pending(chat_path, person, pending):
             return orig, False
         person = str(person or "").strip()
         pend = str(pending).strip()
-        for m in reversed(msgs):
-            if isinstance(m, dict) and str(m.get("sender") or "").strip() == person:
-                if str(m.get("content") or "").strip() == pend:
-                    return orig, False   # 已是檔內最後一則客人訊息
-                break
+        last_i = next((i for i in range(len(msgs) - 1, -1, -1)
+                       if isinstance(msgs[i], dict)
+                       and str(msgs[i].get("sender") or "").strip() == person), None)
+        if last_i is not None:
+            m = msgs[last_i]
+            if str(m.get("content") or "").strip() == pend:
+                return orig, False   # 已是檔內最後一則客人訊息
+            # pending 為貼圖/媒體標籤: 檔內媒體列(type=sticker/image...)若已是整檔
+            # 最後一則訊息, 該列本身即 pending, 不再附加文字列(模型直接讀媒體列 +
+            # sticker_info 語意); 媒體列後面還有其他訊息(通常是我們已回覆)時,
+            # 代表新的 pending 還沒進歷史檔, 仍附加標籤列避免模型誤判全部已結案。
+            if (pend == config.MEDIA_PENDING_LABEL and last_i == len(msgs) - 1
+                    and str(m.get("type") or "").strip() in (
+                            "sticker", "image", "video", "audio", "file")):
+                return orig, False
         now = datetime.now()
         msgs.append({"content": pending,
                      "date": now.strftime("%Y/%m/%d"),
@@ -137,6 +147,70 @@ def _augment_chat_with_pending(chat_path, person, pending):
         return orig, False
 
 
+# step0 貼圖短路: sticker_info 語意关键词。疑問/存疑優先判定(不短路, 進分類流程);
+# 正向(感謝/讚美/道別等)才短路簡短回覆。
+_STICKER_QUESTION_MARKERS = ("疑問", "存疑", "疑惑", "問號", "不解", "困惑",
+                             "質疑", "不確", "反問", "追問", "不悅", "不滿", "怒",
+                             "嗎", "？", "?", "詢問", "徵求")
+_STICKER_POSITIVE_MARKERS = ("感謝", "謝謝", "讚", "开心", "開心", "太高興", "太好了",
+                             "太棒了", "棒", "滿意", "满意", "肯定", "赞同", "贊同",
+                             "同意", "收到", "道別", "再見", "掰掰", "bye", "BYE",
+                             "慶幸", "喜悅", "愉悅", "滿足")
+
+
+def _msg_is_fresh(msg, max_age_minutes: int) -> bool:
+    """媒体列 date/time 距今是否在 max_age_minutes 内(解析失败 -> False)。"""
+    try:
+        d = str(msg.get("date") or "").strip().replace("/", "-")
+        t = str(msg.get("time") or "").strip()
+        if not d or not t:
+            return False
+        dt = datetime.strptime(f"{d} {t}", "%Y-%m-%d %H:%M")
+        age = (datetime.now() - dt).total_seconds() / 60.0
+        return -5.0 <= age <= float(max_age_minutes)
+    except Exception:
+        return False
+
+
+def _step0_sticker_simple_reply(chat_path, person):
+    """step0: pending 為貼圖且語意單純正向 -> 回傳短路回覆文字; 否則 None。
+
+    條件: 歷史檔最後一則訊息就是客人的媒體列(代表該列即 pending 本身,
+    sticker_info 已回填); 語意含疑問/存疑关键词 -> 不短路(進分類流程);
+    含正向关键词(感謝/讚美/道別等) -> 短路; 語意未回填或無法判斷 -> 不短路。
+    """
+    try:
+        data = json.loads(Path(chat_path).read_text(encoding="utf-8"))
+        msgs = data.get("messages") if isinstance(data, dict) else None
+        if not isinstance(msgs, list) or not msgs:
+            return None
+        last = msgs[-1]
+        if not isinstance(last, dict):
+            return None
+        if str(last.get("sender") or "").strip() != str(person or "").strip():
+            return None  # 最後一則不是客人訊息 -> pending 未入檔, 語意未知
+        if str(last.get("content") or "").strip():
+            return None  # 文字訊息 -> 不屬貼圖短路
+        if str(last.get("type") or "").strip() not in (
+                "sticker", "image", "video", "audio", "file"):
+            return None
+        # 新鲜度守卫: 媒体列必须够新(预设 15 分钟内)才视为本次 pending 本身;
+        # 否则是旧贴图列(新 pending 未入档), 语意不可信 -> 不短路, 交给分类流程。
+        if not _msg_is_fresh(last, config.STICKER_STEP0_MAX_AGE_MINUTES):
+            return None
+        info = str(last.get("sticker_info") or "").strip()
+        if not info:
+            return None  # 語意未回填 -> 交給分類流程
+        if any(k in info for k in _STICKER_QUESTION_MARKERS):
+            return None  # 疑問/存疑 -> 進分類流程
+        if any(k in info for k in _STICKER_POSITIVE_MARKERS):
+            return str(config.STICKER_SIMPLE_REPLY)
+        return None
+    except Exception as e:
+        print(f"[reply-suggest] step0 貼圖檢查失败(繼續分類流程): {e}")
+        return None
+
+
 def _two_round_suggest(mod, anlz, hotel, person, content, *, chat_dir, rag_dir, cls_path):
     """兩回模型呼叫產出建議回覆。
 
@@ -151,6 +225,17 @@ def _two_round_suggest(mod, anlz, hotel, person, content, *, chat_dir, rag_dir, 
     chat_path = mod.resolve_chat_path_by_person(hotel, person, chat_dir=chat_dir)
     if chat_path is None:
         return {"ok": False, "error": "找不到對應的聊天紀錄檔"}, [], content, []
+    # step0 貼圖短路: pending 是貼圖/媒體且語意為單純正向(感謝/讚美/道別等)
+    # -> 直接簡短回覆, 不進問題分類/參考內容/第二回;
+    # 語意疑問/存疑或無法判斷 -> 繼續下面的分類流程。
+    if str(content or "").strip() == config.MEDIA_PENDING_LABEL:
+        quick = _step0_sticker_simple_reply(chat_path, person)
+        if quick:
+            print("[reply-suggest] step0: 貼圖語意單純正向 -> 直接簡短回覆(不進分類)")
+            return ({"ok": True, "parse_ok": True, "reply": quick,
+                     "chat_file": str(chat_path),
+                     "basis": ["step0 貼圖語意短路"], "caveat": None},
+                    [{"category": "11. 聊天貼圖回覆", "score": 100}], content, [])
     analysis = None
     classification = []
     pending = content

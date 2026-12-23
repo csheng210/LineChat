@@ -13,7 +13,7 @@ LINE 传送走 config.ALERT_LINE_PYTHON/ALERT_LINE_SCRIPT(send_line_app_message.
 含 vLLM 截圖驗證), 收件人由 .env 的 ALERT_LINE_RECIPIENT 設定(未設定時跳過 LINE 通知)。
 管理者通知拆成三則分別送出: (1) meta 資訊(回覆建議之前的欄位)、(2) 回覆建議內文、
 (3) reply token 使用紀錄(直回客人/轉人工通知的成敗; 無紀錄則不送第三則)。
-最高分類為第 11 類(不屬於上面10個分類)或無分類時走「人工處理」流程:
+最高分類為第 12 類(其他不屬於上面11個分類)或無分類時走「人工處理」流程:
 先用 reply token 通知客人「超出 AI 回覆範圍, 轉為人工處理」(不受 DEBUG 開關限制),
 再 LINE 通知管理者協助回覆(不受 ALERT_REPLY_SUGGEST_MGR 控制)。
 每則事件在背景執行緒處理(LINE UI 操作數秒~数十秒, 不阻塞主迴圈);
@@ -100,7 +100,7 @@ def _top_classification(sug: dict):
 
 
 def _is_unclassified(sug: dict) -> bool:
-    """最高分類為第 11 類(不屬於上面10個分類)或完全無分類 -> True。
+    """最高分類為第 12 類(其他不屬於上面11個分類)或完全無分類 -> True。
 
     這種問題模型沒有對應領域的參考內容, 走人工處理流程:
     reply token 通知客人轉人工 + LINE 通知管理者協助回覆。
@@ -108,7 +108,7 @@ def _is_unclassified(sug: dict) -> bool:
     top_cat, _score = _top_classification(sug)
     if not top_cat:
         return True
-    return top_cat.startswith("11")
+    return top_cat.startswith("12")
 
 
 def _resolve_channel_token(hotelname: str) -> str:
@@ -223,8 +223,8 @@ class SuggestionReplyHandler(TopicHandler):
     def _process(self, sugs: list[dict]) -> None:
         """逐組客人處理(跨事件由 _send_lock 序列化)。
 
-        最高分類第 11 類/無分類 -> 人工處理(_process_manual): 通知客人轉人工 + 管理者協助回覆。
-        其餘分類(1~10 類): DEBUG_SEND_ONLY_SPECIALUSER=OFF 用 reply token 直接回覆所有客人;
+        最高分類第 12 類/無分類 -> 人工處理(_process_manual): 通知客人轉人工 + 管理者協助回覆。
+        其餘分類(1~11 類): DEBUG_SEND_ONLY_SPECIALUSER=OFF 用 reply token 直接回覆所有客人;
         =ON 只直接回覆 user_id == DEBUG_SEND_ONLY_USER_ID 的客人(成敗皆續行)。
         建議回覆是否另傳 LINE 通知給管理者, 由 ALERT_REPLY_SUGGEST_MGR 獨立控制(預設 ON)。
         """

@@ -58,10 +58,12 @@ def _parse_message(value):
     lu = v.get("line_user") or {}
     msg = v.get("message") or {}
     content = (msg.get("content") or "").strip()
-    if not content:
-        return None
+    reply_token = str(msg.get("reply_token") or "").strip()
+    if not content and not reply_token:
+        return None  # 無內容也無 reply_token: 視為無效事件
     return {
         "content": content,
+        "media": not content,  # 空內容推定為貼圖/媒體(上游未帶 type)
         "value": v,
         "account": (lu.get("hotelname") or "").strip(),
         "person": (lu.get("name") or "").strip(),
@@ -267,7 +269,7 @@ class LineMessageHandler(SyncTriggerHandler):
                     matches.append({
                         "hotelname": rec["account"],
                         "name": rec["person"],
-                        "content": content,
+                        "content": content or config.MEDIA_PENDING_LABEL,
                         "chat_file": rec.get("fname") or "",
                         "reply_token": rt,
                         "user_id": uid,

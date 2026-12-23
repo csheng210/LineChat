@@ -30,8 +30,8 @@ async function uiFrame(ctx, wantSel) {
   return null;
 }
 
-async function scrapeDialog(frame) {
-  return evalWithTimeout(frame.evaluate(({ nowIso }) => {
+async function scrapeDialog(frame, accountName) {
+  return evalWithTimeout(frame.evaluate(({ nowIso, account }) => {
     const norm = (x) => (x || '').replace(/ /g, ' ').replace(/\s+/g, ' ').trim();
     const pad = (n) => String(n).padStart(2, '0');
     const now = new Date(nowIso);

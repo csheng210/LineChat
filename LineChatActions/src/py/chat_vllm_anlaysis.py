@@ -5,7 +5,7 @@
 流程:
   1. 讀入兩個輸入檔:
        - 聊天紀錄 JSON: 預設在專案的 chat_history/ 目錄下(可給檔名/相對名/絕對路徑, 可省略 .json)
-       - 民宿客服問題分類.md: 預設在專案根目錄(內含 10+1 大類)
+       - 民宿客服問題分類.md: 預設在專案根目錄(內含 11+1 大類)
   2. 組出「民宿客服 + 分析/分類」的提示, 呼叫 vLLM chat/completions。
   3. 把模型回覆解析成固定三段結構並再包裝成 JSON:
        - 摘要(依結案/已回覆分組的 Markdown 表格)
@@ -109,7 +109,7 @@ class VllmAnalysisError(RuntimeError):
 # ---------- 輸入解析 ----------
 
 def parse_categories(md_text):
-    """由 民宿客服問題分類.md 擷取類別標籤(## 標題), 例: '1. 訂房與房況' ... '11. ...'。"""
+    """由 民宿客服問題分類.md 擷取類別標籤(## 標題), 例: '1. 訂房與房況' ... '12. ...'。"""
     cats = []
     for line in md_text.splitlines():
         m = re.match(r"^##\s+(.+?)\s*$", line.strip())
@@ -569,8 +569,8 @@ def extract_json(text):
     return None
 
 
-# ---- 分類規則: 1-10 類最低分數 ----
-# 1~10 類全部低於此分數時, 把「11. 不屬於上面10個分類」拉成最高分類
+# ---- 分類規則: 1-11 類最低分數 ----
+# 1~11 類全部低於此分數時, 把「12. 其他不屬於上面11個分類」拉成最高分類
 # (下游走人工處理流程: 通知客人轉人工 + 管理者協助回覆)。
 # 讀環境變數 CLASSIFY_MIN_SCORE(LineChatEventHandle/.env, config 以 python-dotenv 載入);
 # <= 0 = 關閉規則。預設 70。
@@ -593,10 +593,10 @@ def _cat_num(category):
 
 
 def apply_min_score_rule(classification, min_score=None):
-    """1~10 類全部低於 min_score -> 第 11 類拉頂(人工處理)。
+    """1~11 類全部低於 min_score -> 第 12 類拉頂(人工處理)。
 
-    第 11 類分數 = max(自身分數, 1~10 類最高分), 確保下游「最高分類」選到第 11 類;
-    缺第 11 類時補一筆。回傳新清單(分數遞減)。min_score <= 0 / 空清單 / 無 1~10 類 -> 原樣回傳。
+    第 12 類分數 = max(自身分數, 1~11 類最高分), 確保下游「最高分類」選到第 12 類;
+    缺第 12 類時補一筆。回傳新清單(分數遞減)。min_score <= 0 / 空清單 / 無 1~11 類 -> 原樣回傳。
     """
     if min_score is None:
         min_score = CLASSIFY_MIN_SCORE
@@ -604,24 +604,24 @@ def apply_min_score_rule(classification, min_score=None):
         return classification
     nums = [_cat_num(c.get("category")) if isinstance(c, dict) else None
             for c in classification]
-    n10 = [c for c, n in zip(classification, nums)
-           if n is not None and 1 <= n <= 10]
-    if not n10:
+    nsub = [c for c, n in zip(classification, nums)
+            if n is not None and 1 <= n <= 11]
+    if not nsub:
         return classification
-    top10 = max(_to_score(c.get("score")) for c in n10)
-    if top10 >= min_score:
+    top_sub = max(_to_score(c.get("score")) for c in nsub)
+    if top_sub >= min_score:
         return classification
-    idx11 = next((i for i, n in enumerate(nums) if n == 11), None)
-    if idx11 is not None:
-        classification[idx11]["score"] = max(
-            _to_score(classification[idx11].get("score")), top10)
+    idx12 = next((i for i, n in enumerate(nums) if n == 12), None)
+    if idx12 is not None:
+        classification[idx12]["score"] = max(
+            _to_score(classification[idx12].get("score")), top_sub)
     else:
         classification = list(classification) + [
-            {"category": "11. 不屬於上面10個分類", "score": top10}]
-    # 平手時第 11 類優先(同分代表 1~10 類皆未達標, 11 類拉頂)
+            {"category": "12. 其他不屬於上面11個分類", "score": top_sub}]
+    # 平手時第 12 類優先(同分代表 1~11 類皆未達標, 12 類拉頂)
     return sorted(classification, key=lambda x: (
         -_to_score(x.get("score")),
-        0 if _cat_num(x.get("category")) == 11 else 1))
+        0 if _cat_num(x.get("category")) == 12 else 1))
 
 
 def _to_score(v):
@@ -693,7 +693,7 @@ def normalize(raw_text, categories):
             for c in cats
         ]
         classification.sort(key=lambda x: -x["score"])
-        # 分類規則: 1~10 類全部低於 CLASSIFY_MIN_SCORE -> 第 11 類拉頂(人工處理)
+        # 分類規則: 1~11 類全部低於 CLASSIFY_MIN_SCORE -> 第 12 類拉頂(人工處理)
         classification = apply_min_score_rule(classification)
 
     # open_start_index: 未結案段落起點(1-based); 已結案 -> None;

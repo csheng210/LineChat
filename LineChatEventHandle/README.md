@@ -74,6 +74,19 @@ python -m venv .venv
 訊息內容: 民宿名稱 / 客戶名稱 / 客戶最新訊息(`content`, 由 MessageReceviedHandler
 自 `events-line-message-recevied` 的 matches 带入) / 建議回覆(`reply`)。
 
+貼圖/媒體訊息(上游事件 `message.content` 空、只帶 reply_token): `LineMessageHandler`
+不丟棄, 以「空 content + reply_token」推定為貼圖/媒體(`media` 旗標), 照走未讀比對與
+pending 寫入; 管理者通知的「客戶最新訊息」與第二回 `pending_question` 以標籤
+`[貼圖/媒體]`(`config.MEDIA_PENDING_LABEL`)呈現, 讓模型搭配最近聊天脈絡判斷
+(例如一個問號貼圖可能代表對上一則回覆存疑)。同步後貼圖語意回填 `sticker_info`,
+模型直接讀媒體列與語意; 歷史檔最後一則客人訊息已是媒體列時不再附加文字列。
+
+step0 貼圖短路(`config.STICKER_SIMPLE_REPLY`, 可用同名環境變數覆寫): 第一回分類前
+先檢查 — pending 是貼圖/媒體且歷史檔最後一則就是該媒體列(語意已回填 `sticker_info`),
+語意為單純正向(感謝/讚美/道別等, 無疑問/存疑关键词)時, 直接簡短回覆
+「感謝你的詢問, 若還有其他問題的話,別客氣喔」(分類記為 11. 聊天貼圖回覆),
+不進問題分類/參考內容/第二回; 語意疑問/存疑或無法判斷才進分類流程。
+
 每則事件在背景執行緒處理, 同一事件內多位客人依序送出, 跨事件以鎖序列化
 (LINE 剪貼簿/焦点共用); 輸出以 `[reply-suggest]` 前綴印在 `logs/event_handle.log`,
 LINE 截圖存 `logs/reply_suggest_*.png`。
@@ -99,7 +112,7 @@ bubble 頭圖可选: 環境變數 `LINE_FLEX_IMAGE_URLS` 或同目錄 `flex_imag
 (`{民宿名: 訂房網址}`, 已 gitignore; 比對 精確->互相包含)有設定的民宿,
 按鈕為 uri action 直接開訂房頁; 無設定的民宿退回 message action「確認空房」。
 
-人工處理(最高分類第 11 類/無分類): 不直回 AI 建議回覆, 改走兩步流程 —
+人工處理(最高分類第 12 類/無分類): 不直回 AI 建議回覆, 改走兩步流程 —
 先用 reply token 通知客人「超出 AI 回覆範圍, 轉為人工處理」(不受 DEBUG 開關限制,
 正式環境的客人也會收到), 再發 `[LINE 人工處理]` 通知管理者協助回覆
 (含 民宿/客戶/最新訊息/最高分類/客人是否已收到轉通知/AI 建議供參考)。
@@ -110,8 +123,8 @@ bubble 頭圖可选: 環境變數 `LINE_FLEX_IMAGE_URLS` 或同目錄 `flex_imag
 (`ALERT_LINE_RECIPIENT` 有設定就必發); 轉通知失敗(reply token 失效或未帶)時
 管理者訊息改為「請尽速主動回覆」。
 
-分類規則(`CLASSIFY_MIN_SCORE`, `.env`, 預設 70; <=0 = 關閉): 1~10 類分數全部低於門檻時,
-「11. 不屬於上面10個分類」拉成最高分類(第 11 類分數 = max(自身分數, 1~10 類最高分)),
+分類規則(`CLASSIFY_MIN_SCORE`, `.env`, 預設 70; <=0 = 關閉): 1~11 類分數全部低於門檻時,
+「12. 其他不屬於上面11個分類」拉成最高分類(第 12 類分數 = max(自身分數, 1~11 類最高分)),
 即走上面的人工處理流程。規則套用在 `chat_vllm_anlaysis.normalize`(分類/top_category/
 參考內容/建議回覆全鏈路一致; debug 分析檔存的也是套用完的結果)。
 
