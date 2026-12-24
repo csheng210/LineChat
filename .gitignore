@@ -58,3 +58,6 @@ task_schedule/flight-sync-*.json
 
 # ---- HTTPS 憑證(含私鑰, 敏感), 不入库 ----
 certs/
+
+# 未讀預覽失敗時的除錯截圖(unread_preview.mjs 自動產生)
+unread_preview_fail.png
