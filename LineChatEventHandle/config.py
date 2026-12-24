@@ -27,7 +27,7 @@ def _bool(name: str, default: bool) -> bool:
     v = os.environ.get(name)
     if v is None or v == "":
         return default
-    return v.strip().lower() not in ("0", "false", "no")
+    return v.strip().lower() not in ("0", "false", "no", "off")
 
 
 def _brokers(raw: str) -> list[tuple[str, int]]:
@@ -98,6 +98,14 @@ DEBUG_SEND_ONLY_USER_ID = (os.environ.get("DEBUG_SEND_ONLY_USER_ID") or "").stri
 # 建議回覆是否傳 LINE 通知給管理者(SuggestionReplyHandler)。
 # 與是否用 reply token 直接回覆客人獨立: ON 時直回成功與否都會通知管理者。預設 ON。
 ALERT_REPLY_SUGGEST_MGR = _bool("ALERT_REPLY_SUGGEST_MGR", True)
+
+# 人工處理管理者通知主輔通道(SuggestionReplyHandler._process_manual):
+# ON(預設)=主 LINE, Telegram 補位; OFF=主 Telegram, LINE 補位; 輔通道只在主失敗時補送。
+# Telegram 未設定(token/chat_id 空)時行為同舊: 只走 LINE 通知。
+MANAGER_ALERT_LINE_PRIMARY = _bool("MANAGER_ALERT_LINE_PRIMARY", True)
+TELEGRAM_BOT_TOKEN = (os.environ.get("TELEGRAM_BOT_TOKEN") or "").strip()
+TELEGRAM_MANAGER_CHAT_ID = (os.environ.get("TELEGRAM_MANAGER_CHAT_ID") or "").strip()
+TELEGRAM_TIMEOUT_S = _int("TELEGRAM_TIMEOUT_S", 15)
 
 
 # ---- 聊天紀錄切段: 已結案/未結案 (_two_round_suggest 第二回) ----

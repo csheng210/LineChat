@@ -15,7 +15,8 @@ LINE 传送走 config.ALERT_LINE_PYTHON/ALERT_LINE_SCRIPT(send_line_app_message.
 (3) reply token 使用紀錄(直回客人/轉人工通知的成敗; 無紀錄則不送第三則)。
 最高分類為第 12 類(其他不屬於上面11個分類)或無分類時走「人工處理」流程:
 先用 reply token 通知客人「超出 AI 回覆範圍, 轉為人工處理」(不受 DEBUG 開關限制),
-再 LINE 通知管理者協助回覆(不受 ALERT_REPLY_SUGGEST_MGR 控制)。
+再通知管理者協助回覆(不受 ALERT_REPLY_SUGGEST_MGR 控制; 主輔通道由
+MANAGER_ALERT_LINE_PRIMARY 控制: ON 主 LINE+Telegram 補位, OFF 主 Telegram+LINE 補位)。
 每則事件在背景執行緒處理(LINE UI 操作數秒~数十秒, 不阻塞主迴圈);
 同一事件內多位客人依序送出, 跨事件以鎖序列化(LINE 剪貼簿/焦點會互相搶)。
 """
@@ -33,7 +34,7 @@ from datetime import datetime
 import config
 import formats
 from handlers.base import TopicHandler
-
+from handlers import telegram_notify
 # 單一欄位(最新訊息/建議回覆)在 LINE 訊息中的截斷長度。
 _MAX_FIELD = 300
 
@@ -251,26 +252,71 @@ class SuggestionReplyHandler(TopicHandler):
                     self._send_line(extra)
 
     def _process_manual(self, sug: dict) -> None:
-        """人工處理流程: 1) reply token 通知客人「轉為人工處理」; 2) LINE 通知管理者協助回覆。
+        """人工處理流程: 1) reply token 通知客人「轉為人工處理」; 2) 通知管理者協助回覆。
 
-        管理者通知是人工流程的核心, 不受 ALERT_REPLY_SUGGEST_MGR 開關控制,
-        僅 ALERT_LINE_RECIPIENT 未設定時跳過。
+        管理者通知是人工流程的核心, 不受 ALERT_REPLY_SUGGEST_MGR 開關控制。
+        主輔通道由 MANAGER_ALERT_LINE_PRIMARY 控制: ON(預設)主 LINE, Telegram 補位;
+        OFF 主 Telegram, LINE 補位; 輔通道只在主通道失敗時接手補送。
         """
-        print(f"[reply-suggest] 最高分類為第 11 類/無分類 -> 人工處理: "
+        print(f"[reply-suggest] 最高分類為第 12 類/無分類 -> 人工處理: "
               f"{sug.get('hotelname') or '?'}/{sug.get('name') or '?'}")
         notice_ok = self._send_manual_notice(sug)
-        if not config.ALERT_LINE_RECIPIENT:
-            print("[reply-suggest] ALERT_LINE_RECIPIENT 未設定(.env), 跳過人工處理 LINE 通知。")
+        line_ready = bool(config.ALERT_LINE_RECIPIENT)
+        tg_ready = bool(config.TELEGRAM_BOT_TOKEN and config.TELEGRAM_MANAGER_CHAT_ID)
+        if not line_ready and not tg_ready:
+            print("[reply-suggest] LINE(ALERT_LINE_RECIPIENT) 與 Telegram "
+                  "(TELEGRAM_BOT_TOKEN/TELEGRAM_MANAGER_CHAT_ID) 都未設定, 跳過人工處理管理者通知。")
             return
         meta, reply, extra = build_manual_line_message_parts(sug, notice_ok)
-        print(f"[reply-suggest] 人工處理 LINE 通知 -> {config.ALERT_LINE_RECIPIENT}:\n"
-              f"{meta}" + (f"\nAI 建議: {reply}" if reply else "") + f"\n{extra}")
+        primary = "LINE" if config.MANAGER_ALERT_LINE_PRIMARY else "Telegram"
+        print(f"[reply-suggest] 人工處理管理者通知 (主={primary}): {meta}"
+              + (f"\nAI 建議: {reply}" if reply else "") + f"\n{extra}")
         # 三則分送: meta / AI 建議內文 / reply token 轉通知紀錄。
         with self._send_lock:
-            self._send_line(meta)
-            if reply:
-                self._send_line(reply)
-            self._send_line(extra)
+            self._send_manager_alert(meta, reply, extra)
+
+    def _send_line_parts(self, parts: list) -> bool:
+        """管理者通知走 LINE 三則依序送出, 全部 rc=0 才算成功。"""
+        ok = True
+        for p in parts:
+            if self._send_line(p) != 0:
+                ok = False
+        return ok
+
+    def _tg_send_parts(self, parts: list) -> bool:
+        """管理者通知走 Telegram 三則依序送出, 任一則失敗回 False。"""
+        ok = True
+        for p in parts:
+            sent = telegram_notify.telegram_send(
+                p, token=config.TELEGRAM_BOT_TOKEN,
+                chat_id=config.TELEGRAM_MANAGER_CHAT_ID,
+                timeout_s=config.TELEGRAM_TIMEOUT_S)
+            if not sent:
+                ok = False
+        return ok
+
+    def _send_manager_alert(self, meta: str, reply: str, extra: str) -> None:
+        """人工處理管理者通知主輔通道派送: 主通道成功即回, 輔通道只在主失敗時補送。"""
+        parts = [meta] + ([reply] if str(reply or "").strip() else []) + [extra]
+        line_ready = bool(config.ALERT_LINE_RECIPIENT)
+        tg_ready = bool(config.TELEGRAM_BOT_TOKEN and config.TELEGRAM_MANAGER_CHAT_ID)
+        if config.MANAGER_ALERT_LINE_PRIMARY:
+            if line_ready and self._send_line_parts(parts):
+                return
+            if tg_ready:
+                print("[reply-suggest] LINE 通知失敗 -> Telegram 補送(主=LINE)")
+                self._tg_send_parts(parts)
+            else:
+                print("[reply-suggest] LINE 通知失敗且 Telegram 未設定, 管理者通知遺失。")
+        else:
+            if tg_ready and self._tg_send_parts(parts):
+                return
+            if line_ready:
+                print("[reply-suggest] Telegram 未設定/失敗 -> LINE 補送(主=Telegram)")
+                self._send_line_parts(parts)
+            else:
+                print("[reply-suggest] Telegram 通知失敗且 LINE 未設定, 管理者通知遺失。")
+
 
     def _send_manual_notice(self, sug: dict) -> bool:
         """人工處理第一步: 用 reply token 通知客人「超出 AI 回覆範圍, 轉為人工處理」。

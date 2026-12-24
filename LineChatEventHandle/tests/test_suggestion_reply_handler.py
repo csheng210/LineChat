@@ -22,6 +22,7 @@ from handlers.suggestion_reply_handler import (  # noqa: E402
     build_line_message_parts, build_manual_line_message_parts,
     MANUAL_NOTICE_TEXT, _resolve_channel_token,
 )
+from handlers import telegram_notify  # noqa: E402
 
 SUG = {
     "hotelname": "藍海天晴", "name": "王小明",
@@ -124,6 +125,8 @@ class TestManualHandoff(unittest.TestCase):
              mock.patch.object(config, "DEBUG_SEND_ONLY_USER_ID", "U-special"), \
              mock.patch.object(config, "ALERT_REPLY_SUGGEST_MGR", mgr_flag), \
              mock.patch.object(config, "ALERT_LINE_RECIPIENT", recipient), \
+             mock.patch.object(config, "TELEGRAM_BOT_TOKEN", ""), \
+             mock.patch.object(config, "TELEGRAM_MANAGER_CHAT_ID", ""), \
              mock.patch.object(h, "_reply_via_token", return_value=notice_ok) as rt:
             h._process([dict(SUG, user_id="U-special", classification=classification)])
         return rt, sent
@@ -185,6 +188,8 @@ class TestManagerThreeMessages(unittest.TestCase):
              mock.patch.object(config, "DEBUG_SEND_ONLY_USER_ID", "U-special"), \
              mock.patch.object(config, "ALERT_REPLY_SUGGEST_MGR", True), \
              mock.patch.object(config, "ALERT_LINE_RECIPIENT", "管理者"), \
+             mock.patch.object(config, "TELEGRAM_BOT_TOKEN", ""), \
+             mock.patch.object(config, "TELEGRAM_MANAGER_CHAT_ID", ""), \
              mock.patch.object(h, "_reply_via_token", return_value=reply_ok):
             h._process([dict(SUG, user_id="U-special", classification=classification)])
         return sent
@@ -225,6 +230,66 @@ class TestManagerThreeMessages(unittest.TestCase):
     def test_classified_no_direct_skips_third(self):
         sent = self._run([{"category": "2. 價格與優惠", "score": 90}], reply_ok=False)
         self.assertEqual(len(sent), 2)
+
+
+class TestManagerAlertChannels(unittest.TestCase):
+    """人工處理管理者通知主輔通道: ON=主LINE/輔Telegram; OFF=主Telegram/輔LINE。"""
+
+    def _run(self, *, line_primary, line_ready=True, tg_ready=True, line_rc=0, tg_ok=True):
+        h = SuggestionReplyHandler(producer=None, topics=[config.TOPIC_REPLY_OUT])
+        sent, tg_calls = [], []
+        h._send_line = lambda text: sent.append(text) or line_rc
+
+        def fake_tg(text, *, token, chat_id, timeout_s):
+            tg_calls.append(text)
+            return tg_ok
+
+        with mock.patch.multiple(config,
+                                 ALERT_LINE_RECIPIENT="管理者" if line_ready else "",
+                                 TELEGRAM_BOT_TOKEN="tok" if tg_ready else "",
+                                 TELEGRAM_MANAGER_CHAT_ID="123" if tg_ready else "",
+                                 TELEGRAM_TIMEOUT_S=5,
+                                 MANAGER_ALERT_LINE_PRIMARY=line_primary,
+                                 DEBUG_SEND_ONLY_SPECIALUSER=True,
+                                 DEBUG_SEND_ONLY_USER_ID="U-special"), \
+             mock.patch.object(h, "_reply_via_token", return_value=True), \
+             mock.patch.object(telegram_notify, "telegram_send", side_effect=fake_tg):
+            h._process([dict(SUG, user_id="U-special",
+                             classification=[{"category": "12. 其他不屬於上面11個分類", "score": 88}])])
+        return sent, tg_calls
+
+    def test_line_primary_success_no_telegram(self):
+        sent, tg = self._run(line_primary=True)
+        self.assertEqual(len(sent), 3)
+        self.assertEqual(tg, [])
+
+    def test_line_primary_fail_telegram_backup(self):
+        sent, tg = self._run(line_primary=True, line_rc=7)
+        self.assertEqual(len(tg), 3)
+
+    def test_tg_primary_success_no_line(self):
+        sent, tg = self._run(line_primary=False)
+        self.assertEqual(len(tg), 3)
+        self.assertEqual(sent, [])
+
+    def test_tg_primary_fail_line_backup(self):
+        sent, tg = self._run(line_primary=False, tg_ok=False)
+        self.assertEqual(len(sent), 3)
+
+    def test_tg_primary_unconfigured_line_backup(self):
+        sent, tg = self._run(line_primary=False, tg_ready=False)
+        self.assertEqual(len(sent), 3)
+        self.assertEqual(tg, [])
+
+    def test_line_primary_unconfigured_telegram_only(self):
+        sent, tg = self._run(line_primary=True, line_ready=False)
+        self.assertEqual(len(tg), 3)
+        self.assertEqual(sent, [])
+
+    def test_both_unconfigured_skips_alert(self):
+        sent, tg = self._run(line_primary=True, line_ready=False, tg_ready=False)
+        self.assertEqual(sent, [])
+        self.assertEqual(tg, [])
 
 
 class TestSendManualNotice(unittest.TestCase):
@@ -334,6 +399,8 @@ class TestDebugDirectReply(unittest.TestCase):
              mock.patch.object(config, "DEBUG_SEND_ONLY_USER_ID", "U-special"), \
              mock.patch.object(config, "ALERT_REPLY_SUGGEST_MGR", True), \
              mock.patch.object(config, "ALERT_LINE_RECIPIENT", "管理者"), \
+             mock.patch.object(config, "TELEGRAM_BOT_TOKEN", ""), \
+             mock.patch.object(config, "TELEGRAM_MANAGER_CHAT_ID", ""), \
              mock.patch.object(h, "_reply_via_token", return_value=True) as rt:
             h._process([dict(SUG, user_id="U-special")])
         rt.assert_called_once_with("rt-wang", SUG["reply"], "藍海天晴")
@@ -359,6 +426,8 @@ class TestDebugDirectReply(unittest.TestCase):
         with mock.patch.object(config, "DEBUG_SEND_ONLY_SPECIALUSER", True), \
              mock.patch.object(config, "DEBUG_SEND_ONLY_USER_ID", "U-special"), \
              mock.patch.object(config, "ALERT_LINE_RECIPIENT", "管理者"), \
+             mock.patch.object(config, "TELEGRAM_BOT_TOKEN", ""), \
+             mock.patch.object(config, "TELEGRAM_MANAGER_CHAT_ID", ""), \
              mock.patch.object(h, "_reply_via_token", return_value=False):
             h._process([dict(SUG, user_id="U-special")])
         self.assertEqual(len(sent), 2)
@@ -371,6 +440,8 @@ class TestDebugDirectReply(unittest.TestCase):
         with mock.patch.object(config, "DEBUG_SEND_ONLY_SPECIALUSER", True), \
              mock.patch.object(config, "DEBUG_SEND_ONLY_USER_ID", "U-special"), \
              mock.patch.object(config, "ALERT_LINE_RECIPIENT", "管理者"), \
+             mock.patch.object(config, "TELEGRAM_BOT_TOKEN", ""), \
+             mock.patch.object(config, "TELEGRAM_MANAGER_CHAT_ID", ""), \
              mock.patch.object(h, "_reply_via_token") as rt:
             h._process([dict(SUG, user_id="U-other")])
         rt.assert_not_called()
@@ -384,6 +455,8 @@ class TestDebugDirectReply(unittest.TestCase):
         with mock.patch.object(config, "DEBUG_SEND_ONLY_SPECIALUSER", False), \
              mock.patch.object(config, "ALERT_REPLY_SUGGEST_MGR", True), \
              mock.patch.object(config, "ALERT_LINE_RECIPIENT", "管理者"), \
+             mock.patch.object(config, "TELEGRAM_BOT_TOKEN", ""), \
+             mock.patch.object(config, "TELEGRAM_MANAGER_CHAT_ID", ""), \
              mock.patch.object(h, "_reply_via_token", return_value=True) as rt:
             h._process([dict(SUG, user_id="U-anyone")])
         rt.assert_called_once()

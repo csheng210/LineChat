@@ -129,6 +129,12 @@ bubble 頭圖可选: 環境變數 `LINE_FLEX_IMAGE_URLS` 或同目錄 `flex_imag
 (`ALERT_LINE_RECIPIENT` 有設定就必發); 轉通知失敗(reply token 失效或未帶)時
 管理者訊息改為「請尽速主動回覆」。
 
+人工處理管理者通知的主輔通道由 `MANAGER_ALERT_LINE_PRIMARY`(`.env`, 預設 ON)控制:
+ON=主 LINE, Telegram 補位; OFF=主 Telegram, LINE 補位; 輔通道只在主通道失敗時
+補送(主成功不重送)。Telegram 需 `TELEGRAM_BOT_TOKEN`(@BotFather 建 bot 取 token)與
+`TELEGRAM_MANAGER_CHAT_ID`(管理者對 bot 傳 /start 後用 getUpdates 取得);
+未設定時行為同舊(只走 LINE 通知)。
+
 分類規則(`CLASSIFY_MIN_SCORE`, `.env`, 預設 70; <=0 = 關閉): 1~11 類分數全部低於門檻時,
 「12. 其他不屬於上面11個分類」拉成最高分類(第 12 類分數 = max(自身分數, 1~11 類最高分)),
 即走上面的人工處理流程。規則套用在 `chat_vllm_anlaysis.normalize`(分類/top_category/
