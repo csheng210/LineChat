@@ -1,55 +1,55 @@
 {
-  "_comment": "問題分類 -> 參考文檔。key 請與 民宿客服問題分類.md 的 ## 標題完全一致; value 為相對於本檔的檔名(或含子目錄路径)。format(選填): 參考內容的訊息格式程式名(LineChatEventHandle/formats/ 目錄), 例 flex_room_card.py; 無則預設 flex_general_card.py。第 11 類(聊天貼圖回覆)命中時走 AI 回覆; 第 12 類(其他不屬於上面11個分類)命中時走人工處理流程(SuggestionReplyHandler: reply token 通知客人轉人工 + LINE 通知管理者協助回覆)。",
+  "_comment": "問題分類 -> 參考文檔。key 請與 同目錄 民宿客服問題分類.md 的 ## 標題完全一致; value 為相對於本檔的檔名(或含子目錄路径)。format(選填): 參考內容的訊息格式程式名(LineChatEventHandle/formats/ 目錄), 例 flex_room_card.py; 無則預設 flex_general_card.py。第 11 類(聊天貼圖回覆)命中時走 AI 回覆; 第 12 類(其他不屬於上面11個分類)命中時走人工處理流程(SuggestionReplyHandler: reply token 通知客人轉人工 + LINE 通知管理者協助回覆)。",
   "baseDir": "reference",
   "map": {
-    "1. 訂房與房況": {
+    "1. 線上訂房與空房查詢與房間資訊": {
       "agent":"room_agent",
-      "ref":"01-訂房與房況.md",
+      "ref":"01-線上訂房與空房查詢與房間資訊.md",
       "format":"flex_room_card.py"
     },
-    "2. 價格與優惠": {
+    "2. 房間價格與優惠方案": {
       "agent":"",
-      "ref":"02-價格與優惠.md",
+      "ref":"02-房間價格與優惠方案.md",
       "format":"flex_general_card.py"
     },
-    "3. 訂房流程與付款": {
+    "3. 訂房須知與付款與取消訂房": {
       "agent":"",
-      "ref":"03-訂房流程與付款.md",
+      "ref":"03-訂房須知與付款與取消訂房.md",
       "format":"flex_general_card.py"
     },
-    "4. 入住 / 退房時間": {
+    "4. 澎湖摩西分海時間": {
       "agent":"",
-      "ref":"04-入住退房時間.md",
+      "ref":"04-澎湖摩西分海時間.md",
       "format":"flex_general_card.py"
     },
-    "5. 位置與交通停車": {
+    "5. 民宿位置與交通停車與接駁服務": {
       "agent":"",
-      "ref":"05-位置與交通停車.md",
+      "ref":"05-民宿位置與交通停車與接駁服務.md",
       "format":"flex_position_card.py"
     },
-    "6. 房間設施與備品": {
+    "6. 房間設施與房間備品與洗衣服務與打掃服務": {
       "agent":"",
-      "ref":"06-房間設施與備品.md",
+      "ref":"06-房間設施與房間備品與洗衣服務與打掃服務.md",
       "format":"flex_general_card.py"
     },
-    "7. 住宿規定": {
+    "7. 入住須知與入住退房時間與住宿規定": {
       "agent":"",
-      "ref":"07-民宿規定.md",
+      "ref":"07-入住須知與入住退房時間與住宿規定.md",
       "format":"flex_general_card.py"
     },
-    "8. 訂單變更 / 取消 / 退款": {
+    "8. 訂單查詢與訂單變更與訂單取消": {
       "agent":"",
-      "ref":"08-訂單變更取消退款.md",
+      "ref":"08-訂單查詢與訂單變更與訂單取消.md",
       "format":"flex_general_card.py"
     },
-    "9. 售後服務與客訴": {
+    "9. 澎湖花火節活動資訊": {
       "agent":"",
-      "ref":"09-售後服務與客訴.md",
+      "ref":"09-澎湖花火節活動資訊.md",
       "format":"flex_general_card.py"
     },
-    "10. 行程推薦/租車/船票/機票": {
+    "10. 澎湖行程推薦與澎湖租車與代訂船票與代訂機票": {
       "agent":"",
-      "ref":"10-行程推薦租車船票機票.md",
+      "ref":"10-澎湖行程推薦與澎湖租車與代訂船票與代訂機票.md",
       "format":"flex_general_card.py"
     },
     "11. 聊天貼圖回覆": {

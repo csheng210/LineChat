@@ -64,8 +64,8 @@ export const CONFIG = {
   ANALYSIS_DIR: process.env.LINE_CHAT_ANALYSIS_DIR || path.join(DATA_DIR, 'chat_vllm_suggest'),
   // 語意快取 db: 指向共用那份, 讓本服務與 root 腳本共用同一快取。
   CACHE_DB: process.env.LINE_CHAT_CACHE_DB || path.join(DATA_DIR, 'chat-history-img-url-cache.db'),
-  // 問題分類 md(分析/建議回覆用); 預設落在資料目錄下。
-  CLASSIFICATION_MD: process.env.LINE_CHAT_CLASSIFICATION_MD || path.join(DATA_DIR, '民宿客服問題分類.md'),
+  // 問題分類 md(分析/建議回覆用); 預設與 maps.json 同目錄(question_class_rag)。
+  CLASSIFICATION_MD: process.env.LINE_CHAT_CLASSIFICATION_MD || path.join(__dirname, '..', 'question_class_rag', '民宿客服問題分類.md'),
 
   // 回填語意的 python(本服務自帶副本 src/py; python 需在 PATH, 預設 'python')。
   PYTHON_BIN: process.env.ACTIONS_PYTHON || 'python',

@@ -94,7 +94,7 @@ LINE 截圖存 `logs/reply_suggest_*.png`。
 AI 直回客人(`DEBUG_SEND_ONLY_SPECIALUSER=OFF` 回覆所有客人;
 `=ON` 只回覆 `DEBUG_SEND_ONLY_USER_ID` 特殊使用者)時,
 訊息格式由 `maps.json` 分類的 `format` 子key 決定(例
-`"1. 訂房與房況": {"agent": "room_agent", "ref": "...", "format": "flex_room_card.py"}`):
+`"1. 線上訂房與空房查詢與房間資訊": {"agent": "room_agent", "ref": "...", "format": "flex_room_card.py"}`):
 格式程式統一放在 `formats/` 目錄, 各自實作 `render(text, ...) -> LINE 訊息 dict`。
 算繪前統一經 `formats.clean_display_text` 清理: 模型雙重 escaping 的字面 \\n/\\t 符號
 轉真實換行/縮排、3+ 連續換行收斂為 2; 第二回 `normalize_suggest` 亦先清一次(reply/caveat)。
@@ -110,8 +110,8 @@ AI 直回客人(`DEBUG_SEND_ONLY_SPECIALUSER=OFF` 回覆所有客人;
 以建議回覆作 body(與管理者收到的建議回覆同內容, 避免原始報告過長),
 footer 有訂房網址的民宿會多一個「線上訂房」uri 按鈕(帶入住/離開日期);
 `FLEX_ROOM_SUMMARY=OFF` 或無建議回覆時仍用 room_agent 原始報告算繪房況卡片。
-第 5 類(位置與交通停車)的 format 為 `flex_position_card.py`: 把參考文檔
-`05-位置與交通停車.md` 算繪成**位置輪播卡片**(左右滑動檢視三家民宿,
+第 5 類(民宿位置與交通停車與接駁服務)的 format 為 `flex_position_card.py`: 把參考文檔
+`05-民宿位置與交通停車與接駁服務.md` 算繪成**位置輪播卡片**(左右滑動檢視三家民宿,
 第 1 頁 = 當下聊天的民宿, 其餘維持文件順序; 每頁 = 外觀照 hero(取自
 flex_images.json) + 民宿名稱 + 地址/位置簡介(截斷 72 字) + 「Google 導航」
 uri 按鈕; 文檔無 google 位置時以地址包 Google Maps 搜尋網址; 解析不到

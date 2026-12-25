@@ -353,5 +353,15 @@ class TestBuildFlex(unittest.TestCase):
         self.assertEqual(extract_stay_dates("\u9084\u6709\u623f\u55ce?", today), ("", ""))
 
 
+    def test_report_links_become_buttons_skip_booking(self):
+        report = REPORT + "\n\n詳細說明: https://example.com/rooms"
+        msg = build_flex_from_report(
+            report, booking_urls={"飛纔米": "http://x/book"})
+        bubble = msg["contents"]["contents"][0]
+        btns = bubble["footer"]["contents"]
+        self.assertEqual(len(btns), 1)
+        self.assertEqual(btns[0]["action"]["type"], "uri")
+        self.assertEqual(btns[0]["action"]["label"], "查看連結")
+        self.assertEqual(btns[0]["action"]["uri"], "https://example.com/rooms")
 if __name__ == "__main__":
     unittest.main()

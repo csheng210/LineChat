@@ -1,11 +1,11 @@
-"""formats/flex_position_card.py - 位置輪播卡片(分類 5: 位置與交通停車)。
+"""formats/flex_position_card.py - 位置輪播卡片(分類 5: 民宿位置與交通停車與接駁服務)。
 
 左右滑動檢視三家民宿的位置, 共三頁:
     第 1 頁 = 當下聊天的民宿(hotel_name), 第 2~3 頁 = 另外兩家(文件順序)。
     每頁: 外觀照(FLEX_IMAGE_URLS hero) + 民宿名稱 + 地址/位置簡介
           + 「Google 導航」uri 按鈕(開啟 Google Map 導航到民宿)。
 
-資料來源: question_class_rag/reference/05-位置與交通停車.md, 段結構约定:
+資料來源: question_class_rag/reference/05-民宿位置與交通停車與接駁服務.md, 段結構约定:
 
     # 澎湖民宿-藍海風晴 民宿位置
     ...
@@ -134,7 +134,7 @@ def build_flex(text, *, guest_name: str = "", hotel_name: str = "",
     bubbles = []
     for s in ordered:
         hero = _hero_url(images or {}, s)
-        bubble = {"type": "bubble"}
+        bubble: dict = {"type": "bubble"}
         if hero:
             bubble["hero"] = {"type": "image", "url": hero, "size": "full",
                               "aspectRatio": "20:13", "aspectMode": "cover"}

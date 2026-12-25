@@ -86,7 +86,7 @@ class TestFormatFitCheck(unittest.TestCase):
     """_build_flex 格式適配檢查: 非通用 format 問 format_agent; 不適配/檢查失敗 -> 通用卡片(策略 B)。"""
 
     def _run(self, fmt, fit, *, room_summary=False):
-        refs = [{"category": "5. 位置與交通停車", "origin": "doc",
+        refs = [{"category": "5. 民宿位置與交通停車與接駁服務", "origin": "doc",
                  "format": fmt, "text": "位置參考內容"}]
         calls = []
 
@@ -169,7 +169,7 @@ class FakeAnalysis:
 
     def analyze_chat_file(self, chat_arg, classification_path=None, **kwargs):
         return ({"ok": True, "parse_ok": True,
-                 "classification": [{"category": "5. 位置與交通停車", "score": 85}],
+                 "classification": [{"category": "5. 民宿位置與交通停車與接駁服務", "score": 85}],
                  "pending_question": "怎麼過去?",
                  "final_status": "待回覆", "summary": "摘要",
                  "open_start_index": 4,
@@ -253,16 +253,16 @@ class TestFlush(unittest.TestCase):
         self.assertEqual(s0["user_id"], "U-wang")
         self.assertEqual(payload["suggestions"][1]["user_id"], "")
         # 兩回流程: 分類來自第一回, pending_question 優先用事件帶入的最新訊息
-        self.assertEqual(s0["classification"], [{"category": "5. 位置與交通停車", "score": 85}])
+        self.assertEqual(s0["classification"], [{"category": "5. 民宿位置與交通停車與接駁服務", "score": 85}])
         self.assertEqual(s0["pending_question"], "最新的一則")
         # 事件 content 為空的客人: pending_question 退回第一回分析結果
         s1 = payload["suggestions"][1]
         self.assertEqual(s1["pending_question"], "怎麼過去?")
         # 第二回確實收到分類 + 參考內容 + pending_question
         chat_arg, cls, pending, refs = suggest.calls[0]
-        self.assertEqual(cls, [{"category": "5. 位置與交通停車", "score": 85}])
+        self.assertEqual(cls, [{"category": "5. 民宿位置與交通停車與接駁服務", "score": 85}])
         self.assertEqual(pending, "最新的一則")
-        self.assertEqual([r["category"] for r in refs], ["5. 位置與交通停車"])
+        self.assertEqual([r["category"] for r in refs], ["5. 民宿位置與交通停車與接駁服務"])
 
     def test_agent_ref_produces_flex_card(self):
         """第二回參考含 room_agent 報告(origin=agent) -> suggestions[].flex 為 Flex carousel。"""
@@ -273,7 +273,7 @@ class TestFlush(unittest.TestCase):
         class AgentSuggest(FakeSuggest):
             def collect_references(self, classification, **kwargs):
                 refs = super().collect_references(classification, **kwargs)
-                refs.append({"category": "1. 訂房與房況", "origin": "agent",
+                refs.append({"category": "1. 線上訂房與空房查詢與房間資訊", "origin": "agent",
                              "format": "flex_room_card.py", "text": report})
                 return refs
 
@@ -298,7 +298,7 @@ class TestFlush(unittest.TestCase):
         class AgentSuggest(FakeSuggest):
             def collect_references(self, classification, **kwargs):
                 refs = super().collect_references(classification, **kwargs)
-                refs.append({"category": "1. 訂房與房況", "origin": "agent",
+                refs.append({"category": "1. 線上訂房與空房查詢與房間資訊", "origin": "agent",
                              "format": "flex_room_card.py", "text": report})
                 return refs
 
@@ -331,7 +331,7 @@ class TestFlush(unittest.TestCase):
         """maps.json 分類無 format 子key -> 預設通用卡片(flex_general_card.py)。"""
         class NoFormatSuggest(FakeSuggest):
             def collect_references(self, classification, **kwargs):
-                return [{"category": "2. 價格與優惠", "origin": "agent",
+                return [{"category": "2. 房間價格與優惠方案", "origin": "agent",
                          "format": "", "text": "海景二人房 每晚 3,200"}]
 
         with mock.patch.object(config, "SUGGEST_FLEX_CARD", True):
@@ -347,9 +347,9 @@ class TestFlush(unittest.TestCase):
         """ref 文檔空白(無文字)但有建議回覆 -> 通用卡片 body = 建議回覆(不再降級純文字)。"""
         class EmptyDocSuggest(FakeSuggest):
             def collect_references(self, classification, **kwargs):
-                return [{"category": "10. 行程推薦/租車/船票/機票",
+                return [{"category": "10. 澎湖行程推薦與澎湖租車與代訂船票與代訂機票",
                          "origin": "doc", "format": "flex_general_card.py",
-                         "file": "10-行程推薦租車船票機票.md", "text": ""}]
+                         "file": "10-澎湖行程推薦與澎湖租車與代訂船票與代訂機票.md", "text": ""}]
 
         with mock.patch.object(config, "SUGGEST_FLEX_CARD", True):
             h = self._handler(EmptyDocSuggest())

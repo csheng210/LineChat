@@ -187,7 +187,7 @@ def _force_utf8_stdout():
     # Windows 主控台預設編碼可能不是 UTF-8，避免中文輸出亂碼
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
-            stream.reconfigure(encoding="utf-8")
+            stream.reconfigure(encoding="utf-8")  # type: ignore[reportAttributeAccessIssue]
 
 
 def main():

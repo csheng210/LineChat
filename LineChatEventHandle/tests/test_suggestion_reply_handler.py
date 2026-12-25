@@ -31,8 +31,8 @@ SUG = {
     "ok": True, "basis": [], "caveat": None,
     "chat_file": "藍海天晴-2027-02-16-王小明.json", "error": None,
     "reply_token": "rt-wang", "user_id": "U-wang",
-    "classification": [{"category": "1. 訂房與房況", "score": 75},
-                       {"category": "2. 價格與優惠", "score": 92}],
+    "classification": [{"category": "1. 線上訂房與空房查詢與房間資訊", "score": 75},
+                       {"category": "2. 房間價格與優惠方案", "score": 92}],
 }
 EVENT = {"source": "LineChatEventHandle", "at": "2027-01-01T10:00:00+08:00",
          "count": 1, "suggestions": [SUG]}
@@ -69,11 +69,11 @@ class TestBuildLineMessage(unittest.TestCase):
     def test_top_classification_line(self):
         # 得分最高的分類要出現在管理者訊息中(含分數)。
         msg = build_line_message(SUG)
-        self.assertIn("最高分類: 2. 價格與優惠 (92分)", msg)
+        self.assertIn("最高分類: 2. 房間價格與優惠方案 (92分)", msg)
 
     def test_top_classification_no_score(self):
-        msg = build_line_message(dict(SUG, classification=[{"category": "9. 售後服務與客訴"}]))
-        self.assertIn("最高分類: 9. 售後服務與客訴", msg)
+        msg = build_line_message(dict(SUG, classification=[{"category": "9. 澎湖花火節活動資訊"}]))
+        self.assertIn("最高分類: 9. 澎湖花火節活動資訊", msg)
         self.assertNotIn("None", msg)
 
     def test_top_classification_empty(self):
@@ -90,7 +90,7 @@ class TestBuildManualLineMessage(unittest.TestCase):
         self.assertIn("民宿名稱: 藍海天晴", msg)
         self.assertIn("客戶名稱: 王小明", msg)
         self.assertIn("客戶最新訊息:", msg)
-        self.assertIn("最高分類: 2. 價格與優惠 (92分)", msg)
+        self.assertIn("最高分類: 2. 房間價格與優惠方案 (92分)", msg)
         self.assertIn("客人已收到", msg)
         self.assertIn("請協助回覆客人", msg)
         self.assertIn("AI 建議(供參考):", msg)
@@ -136,7 +136,7 @@ class TestManualHandoff(unittest.TestCase):
 
     def test_category_12_notice_and_manager(self):
         rt, sent = self._run([{"category": "12. 其他不屬於上面11個分類", "score": 88},
-                              {"category": "2. 價格與優惠", "score": 40}])
+                              {"category": "2. 房間價格與優惠方案", "score": 40}])
         rt.assert_called_once()
         self.assertEqual(rt.call_args[0][1], MANUAL_NOTICE_TEXT)
         self.assertEqual(len(sent), 3)
@@ -173,7 +173,7 @@ class TestManualHandoff(unittest.TestCase):
         self.assertEqual(sent, [])
 
     def test_classified_still_direct_replies(self):
-        rt, sent = self._run([{"category": "2. 價格與優惠", "score": 90}])
+        rt, sent = self._run([{"category": "2. 房間價格與優惠方案", "score": 90}])
         rt.assert_called_once()
         self.assertEqual(len(sent), 3)
         self.assertIn("已用 reply token 直接回覆客人", sent[2])
@@ -227,14 +227,14 @@ class TestManagerThreeMessages(unittest.TestCase):
         self.assertIn("請尽速主動回覆", sent[2])
 
     def test_classified_direct_three_messages(self):
-        sent = self._run([{"category": "2. 價格與優惠", "score": 90}])
+        sent = self._run([{"category": "2. 房間價格與優惠方案", "score": 90}])
         self.assertEqual(len(sent), 3)
         self.assertIn("[LINE 回覆建議]", sent[0])
         self.assertEqual(sent[1], SUG["reply"])
         self.assertIn("已用 reply token 直接回覆客人", sent[2])
 
     def test_classified_no_direct_skips_third(self):
-        sent = self._run([{"category": "2. 價格與優惠", "score": 90}], reply_ok=False)
+        sent = self._run([{"category": "2. 房間價格與優惠方案", "score": 90}], reply_ok=False)
         self.assertEqual(len(sent), 2)
 
 

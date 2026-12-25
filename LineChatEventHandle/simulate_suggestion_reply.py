@@ -68,7 +68,7 @@ class FakeAnalysis:
 
     def analyze_chat_file(self, chat_arg, classification_path=None, **kwargs):
         return ({"ok": True, "parse_ok": True,
-                 "classification": [{"category": "5. 位置與交通停車", "score": 85}],
+                 "classification": [{"category": "5. 民宿位置與交通停車與接駁服務", "score": 85}],
                  "pending_question": "怎麼過去?",
                  "final_status": "待回覆", "summary": "摘要"}, "", {})
 

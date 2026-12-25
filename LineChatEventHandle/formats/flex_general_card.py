@@ -3,13 +3,14 @@
 任何分類的參考內容/建議回覆文字都能套用:
     header: [AI客服回覆](有 guest_name 時加副標)
     body:   回覆內容文字
-    footer: 「聯絡我們」按鈕(uri: contact_urls 有該民宿/ default 網址; 無則退回 message action)
+    footer: 「聯絡我們」按鈕(uri: contact_urls 有該民宿/ default 網址; 無則退回 message action);
+    body 內有 http(s) 連結時 → 改成各連結的「查看連結」uri 按鈕(最多 3 個), 並停用預設按鈕。
 
 render() 介面與 formats/ 其他模組一致: render(text, **kwargs) -> {"type":"flex",...} | None。
 """
 from __future__ import annotations
 
-from formats import clean_display_text
+from formats import clean_display_text, extract_links
 from formats.flex_room_card import _lookup_url, _with_stay
 
 _TITLE = "AI客服回覆"
@@ -43,21 +44,33 @@ def build_flex(text, *, guest_name: str = "", hotel_name: str = "",
     body_text = str(text or "").strip()
     if not body_text:
         return None
-    url = _lookup_contact(contact_urls, hotel_name)
     buttons = []
-    book_url = _lookup_url(booking_urls, hotel_name)
-    if book_url:
-        buttons.append({"type": "button", "style": "primary",
-                        "action": {"type": "uri", "label": "線上訂房",
-                                   "uri": _with_stay(book_url, checkin, checkout)}})
-    contact_style = "secondary" if book_url else "primary"
-    if url:
-        buttons.append({"type": "button", "style": contact_style,
-                        "action": {"type": "uri", "label": _CONTACT_LABEL, "uri": url}})
+    body_clean, links = extract_links(body_text)
+    if links:
+        # body 有連結: 每條連結一個 uri 按鈕(最多 3 個), 不再加預設按鈕。
+        body_text = body_clean.strip() or body_text
+        for i, u in enumerate(links, 1):
+            buttons.append({"type": "button",
+                            "style": "primary" if len(links) == 1 else "secondary",
+                            "action": {"type": "uri",
+                                       "label": "查看連結" if len(links) == 1
+                                                else f"查看連結 {i}",
+                                       "uri": u}})
     else:
-        buttons.append({"type": "button", "style": contact_style,
-                        "action": {"type": "message", "label": _CONTACT_LABEL,
-                                   "text": _CONTACT_LABEL}})
+        url = _lookup_contact(contact_urls, hotel_name)
+        book_url = _lookup_url(booking_urls, hotel_name)
+        if book_url:
+            buttons.append({"type": "button", "style": "primary",
+                            "action": {"type": "uri", "label": "線上訂房",
+                                       "uri": _with_stay(book_url, checkin, checkout)}})
+        contact_style = "secondary" if book_url else "primary"
+        if url:
+            buttons.append({"type": "button", "style": contact_style,
+                            "action": {"type": "uri", "label": _CONTACT_LABEL, "uri": url}})
+        else:
+            buttons.append({"type": "button", "style": contact_style,
+                            "action": {"type": "message", "label": _CONTACT_LABEL,
+                                       "text": _CONTACT_LABEL}})
     header_contents = [
         {"type": "text", "text": _TITLE, "size": "md", "weight": "bold",
          "color": "#ffffff"},

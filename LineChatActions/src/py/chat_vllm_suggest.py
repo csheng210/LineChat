@@ -18,7 +18,7 @@
 用法:
     python chat_vllm_suggest.py "某對話.json" --start-index 3 --end-index 9 \
         --final-status 等待回覆 --pending-question "客人想改送碼頭時間" \
-        --classification-json '[{"category":"5. 位置與交通停車","score":85}]'
+        --classification-json '[{"category":"5. 民宿位置與交通停車與接駁服務","score":85}]'
 """
 
 import argparse
@@ -152,7 +152,7 @@ def load_maps(rag_dir):
 
 
 def _num_of(label):
-    """'5. 位置與交通停車' -> 5; 拿不到就回 None。"""
+    """'5. 民宿位置與交通停車與接駁服務' -> 5; 拿不到就回 None。"""
     head = str(label or "").strip().split(".")[0]
     return int(head) if head.isdigit() else None
 
@@ -612,7 +612,7 @@ def main():
     parser.add_argument("--rag-dir", default=str(DEFAULT_RAG_DIR),
                         help="question_class_rag 目錄(內含 maps.json 與 reference/)")
     parser.add_argument("--classification-json", default=None, dest="classification_json",
-                        help='問題分類與分數: JSON 陣列字串或 JSON 檔, 例 [{"category":"5. 位置與交通停車","score":85}]')
+                        help='問題分類與分數: JSON 陣列字串或 JSON 檔, 例 [{"category":"5. 民宿位置與交通停車與接駁服務","score":85}]')
     parser.add_argument("--category", default=None, help="單一類別標籤(搭配 --score 使用)")
     parser.add_argument("--score", type=int, default=100, help="單一類別分數(預設 100)")
     parser.add_argument("--final-status", default=None, dest="final_status")
@@ -640,7 +640,7 @@ def main():
 
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
-            stream.reconfigure(encoding="utf-8")
+            stream.reconfigure(encoding="utf-8")  # type: ignore[reportAttributeAccessIssue]
 
     classification = None
     try:

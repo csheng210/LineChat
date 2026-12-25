@@ -1,4 +1,4 @@
-r"""tests/test_flex_position_card.py - 位置輪播卡片(分類 5: 位置與交通停車)。
+r"""tests/test_flex_position_card.py - 位置輪播卡片(分類 5: 民宿位置與交通停車與接駁服務)。
 
 在 LineChatEventHandle 目錄執行:
   .venv\Scripts\python.exe -m unittest discover -s tests -v

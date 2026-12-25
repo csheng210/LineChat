@@ -76,5 +76,36 @@ class TestFlexGeneralCard(unittest.TestCase):
         self.assertIsNone(build_flex(""))
 
 
+    def test_body_links_become_uri_buttons_skip_defaults(self):
+        text = "花火節資訊: https://www.summer-blue.com/Penghu.aspx/Firework, 詳情 https://example.com/a?b=1"
+        flex = build_flex(text, hotel_name="藍海天晴",
+                          contact_urls={"default": "https://lin.ee/d"},
+                          booking_urls={"藍海天晴": "http://x/book"})
+        btns = flex["contents"]["footer"]["contents"]
+        self.assertEqual(len(btns), 2)
+        self.assertEqual(btns[0]["action"]["label"], "查看連結 1")
+        self.assertEqual(btns[0]["action"]["uri"],
+                         "https://www.summer-blue.com/Penghu.aspx/Firework")
+        self.assertEqual(btns[1]["action"]["uri"], "https://example.com/a?b=1")
+        body = flex["contents"]["body"]["contents"][0]["text"]
+        self.assertNotIn("http", body)
+
+    def test_single_link_button_label_and_body_fallback(self):
+        flex = build_flex("請參閱 https://example.com/x")
+        btns = flex["contents"]["footer"]["contents"]
+        self.assertEqual(len(btns), 1)
+        self.assertEqual(btns[0]["action"]["label"], "查看連結")
+        self.assertEqual(btns[0]["action"]["uri"], "https://example.com/x")
+        # 去掉連結後 body 為空 -> 保留原文
+        flex2 = build_flex("https://example.com/x")
+        self.assertIn("https://example.com/x",
+                      flex2["contents"]["body"]["contents"][0]["text"])
+
+    def test_body_links_max_three(self):
+        text = "、".join("https://e" + str(i) + ".com/" for i in range(5))
+        flex = build_flex(text)
+        btns = flex["contents"]["footer"]["contents"]
+        self.assertEqual(len(btns), 3)
+        self.assertEqual(btns[-1]["action"]["uri"], "https://e2.com/")
 if __name__ == "__main__":
     unittest.main()

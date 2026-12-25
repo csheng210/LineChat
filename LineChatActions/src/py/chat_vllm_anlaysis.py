@@ -5,7 +5,7 @@
 流程:
   1. 讀入兩個輸入檔:
        - 聊天紀錄 JSON: 預設在專案的 chat_history/ 目錄下(可給檔名/相對名/絕對路徑, 可省略 .json)
-       - 民宿客服問題分類.md: 預設在專案根目錄(內含 11+1 大類)
+       - 民宿客服問題分類.md: 預設在 LineChatActions/question_class_rag/ 目錄(與 maps.json 同目錄, 內含 12 大類)
   2. 組出「民宿客服 + 分析/分類」的提示, 呼叫 vLLM chat/completions。
   3. 把模型回覆解析成固定三段結構並再包裝成 JSON:
        - 摘要(依結案/已回覆分組的 Markdown 表格)
@@ -48,14 +48,14 @@ def _detect_project_root():
     """由腳本位置上溯, 找到含 chat_history 目錄(或問題分類 md)的專案根,
     讓腳本放在 repo 根或 LineChatActions/src/py 都能獨立執行。"""
     for cand in [SCRIPT_DIR, *SCRIPT_DIR.parents]:
-        if (cand / "chat_history").is_dir() or (cand / "民宿客服問題分類.md").is_file():
+        if (cand / "chat_history").is_dir() or (cand / "question_class_rag" / "民宿客服問題分類.md").is_file():
             return cand
     return SCRIPT_DIR
 
 
 _PROJECT_ROOT = _detect_project_root()
 DEFAULT_CHAT_DIR = Path(os.environ.get("CHAT_HISTORY_DIR", _PROJECT_ROOT / "chat_history"))
-DEFAULT_CLASSIFICATION = _PROJECT_ROOT / "民宿客服問題分類.md"
+DEFAULT_CLASSIFICATION = SCRIPT_DIR.parents[1] / "question_class_rag" / "民宿客服問題分類.md"
 DEFAULT_CHAT_FILE = "聊天紀錄.json"
 DEFAULT_DEBUG_DIR = Path(os.environ.get("VLLM_ANALYZE_DEBUG_DIR", SCRIPT_DIR.parents[2] / "Line-Data" / "chat_vllm_suggest"))
 
@@ -73,10 +73,10 @@ OUTPUT_CONTRACT = """\
 ## 你的任務與輸出格式(固定三段, 務必遵守)
 你只會輸出一個 JSON 物件, 不要附任何解释、前後綴或 Markdown 程式碼圍欄之外的文字。JSON 欄位如下:
 {
-  "summary": "一個 Markdown 表格字串, 依【一個結案或已回覆】為一組進行分類. 表頭固定為: | 分類 | 觸發內容 | 狀態 |, 第二列為 |---|---|---|, 之後每列代表一組已結案/已回覆的議題. 分類請用\u300e編號+類別名\u300f(例如 \u300c2. 價格與優惠 / 3. 訂房流程與付款\u300d), 觸發內容寫該組涉及的關鍵事實, 狀態如\u300c已結案\u300d/\u300c已回覆\u300d(可附短註).",
+  "summary": "一個 Markdown 表格字串, 依【一個結案或已回覆】為一組進行分類. 表頭固定為: | 分類 | 觸發內容 | 狀態 |, 第二列為 |---|---|---|, 之後每列代表一組已結案/已回覆的議題. 分類請用\u300e編號+類別名\u300f(例如 \u300c2. 房間價格與優惠方案 / 3. 訂房須知與付款與取消訂房\u300d), 觸發內容寫該組涉及的關鍵事實, 狀態如\u300c已結案\u300d/\u300c已回覆\u300d(可附短註).",
   "final_status": "等待回覆 或 已結案 (只能二擇一)",
   "pending_question": "若 final_status 為等待回覆, 用一句話描述客人尚未被回覆的那個問題/訴求; 若已結案則填 null",
-  "classification": "僅當 final_status 為等待回覆時輸出: 一個陣列, 對下方每個類別各給一個 0-100 的分數, 代表『客人的問題落在該類別的相近程度』; 格式為 [{\"category\": \"1. 訂房與房況\", \"score\": 0}, ...]. 若已結案, 請填空陣列 []",
+  "classification": "僅當 final_status 為等待回覆時輸出: 一個陣列, 對下方每個類別各給一個 0-100 的分數, 代表『客人的問題落在該類別的相近程度』; 格式為 [{\"category\": \"1. 線上訂房與空房查詢與房間資訊\", \"score\": 0}, ...]. 若已結案, 請填空陣列 []",
   "open_start_index": "僅當 final_status 為等待回覆時輸出: 整份聊天紀錄 messages 陣列中『未結案段落』的起始訊息序號(1-based 整數), 即本輪未結對話(客人待答問題及其後續往來)的第一則訊息位置; 若前面有多輪已結案對話, 請從最後一段未結對話的第一則算起(其之前皆屬已結案)。已結案時填 null"
 }
 
@@ -89,11 +89,11 @@ OUTPUT_CONTRACT = """\
 ## 摘要表格格式範例(僅供格式參考, 內容請依實際紀錄填寫)
 | 分類 | 觸發內容 | 狀態 |
 |---|---|---|
-| 2. 價格與優惠 / 3. 訂房流程與付款 | 消費明細、訂金與尾款、匯款收據確認 | 已結案 |
-| 4. 入住/退房時間 | 能否下機直接入住、行李寄存 | 已回覆 |
-| 5. 位置與交通停車 | 民宿地址、地圖導航、租車/還車接駁 | 已回覆(含電話說明) |
-| 6. 房間設施與備品 | 盥洗用品、浴巾是否提供 | 已回覆 |
-| 9. 售後服務與客訴 | 租賃車輛駕駛座玻璃裂損通報 | 已告知車行、民宿待命協助 |
+| 2. 房間價格與優惠方案 / 3. 訂房須知與付款與取消訂房 | 消費明細、訂金與尾款、匯款收據確認 | 已結案 |
+| 4. 澎湖摩西分海時間 | 能否下機直接入住、行李寄存 | 已回覆 |
+| 5. 民宿位置與交通停車與接駁服務 | 民宿地址、地圖導航、租車/還車接駁 | 已回覆(含電話說明) |
+| 6. 房間設施與房間備品與洗衣服務與打掃服務 | 盥洗用品、浴巾是否提供 | 已回覆 |
+| 9. 澎湖花火節活動資訊 | 花火節施放時間與會場詢問 | 已回覆官方時間表 |
 
 ## 分數說明(0-100)
 - 分數代表相近程度, 不是機率總和, 多個類別可以同時高分; 請務實評分, 明顯不相關的給低分(例如 0-15)。
@@ -109,7 +109,7 @@ class VllmAnalysisError(RuntimeError):
 # ---------- 輸入解析 ----------
 
 def parse_categories(md_text):
-    """由 民宿客服問題分類.md 擷取類別標籤(## 標題), 例: '1. 訂房與房況' ... '12. ...'。"""
+    """由 民宿客服問題分類.md 擷取類別標籤(## 標題), 例: '1. 線上訂房與空房查詢與房間資訊' ... '12. ...'。"""
     cats = []
     for line in md_text.splitlines():
         m = re.match(r"^##\s+(.+?)\s*$", line.strip())
@@ -587,7 +587,7 @@ _CAT_NUM_RE = re.compile(r"^\s*(\d+)\s*[.、]")
 
 
 def _cat_num(category):
-    """分類標籤編號: '6. 房間設施與備品' -> 6; 無數字前綴 -> None。"""
+    """分類標籤編號: '6. 房間設施與房間備品與洗衣服務與打掃服務' -> 6; 無數字前綴 -> None。"""
     m = _CAT_NUM_RE.match(str(category or ""))
     return int(m.group(1)) if m else None
 
@@ -821,7 +821,7 @@ analyze = analyze_chat_file
 def _force_utf8_stdout():
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
-            stream.reconfigure(encoding="utf-8")
+            stream.reconfigure(encoding="utf-8")  # type: ignore[reportAttributeAccessIssue]
 
 
 def main():
@@ -833,7 +833,7 @@ def main():
     parser.add_argument("--chat-dir", default=str(DEFAULT_CHAT_DIR),
                         help=f"聊天紀錄目錄(預設 {DEFAULT_CHAT_DIR})")
     parser.add_argument("--classification", default=None,
-                        help="問題分類 md(預設專案根的 民宿客服問題分類.md)")
+                        help="問題分類 md(預設 question_class_rag/民宿客服問題分類.md)")
     parser.add_argument("--base-url", default=DEFAULT_BASE_URL, help=f"vLLM API 位置(預設 {DEFAULT_BASE_URL})")
     parser.add_argument("--model", default=DEFAULT_MODEL, help=f"模型名稱(預設 {DEFAULT_MODEL})")
     parser.add_argument("--max-tokens", type=int, default=4096)

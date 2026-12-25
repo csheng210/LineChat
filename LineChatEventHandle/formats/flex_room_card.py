@@ -20,7 +20,7 @@ from __future__ import annotations
 import re
 from datetime import date, timedelta
 
-from formats import clean_display_text
+from formats import clean_display_text, extract_links
 
 # 民宿粗體標題: **飛樂米（全年價，每晚 NT$2,280）** / **藍海天晴（大旺季）**
 _HOTEL_RE = re.compile(r"^\*\*(.+?)\*\*\s*(.*)$")
@@ -322,8 +322,12 @@ def parse_room_report(text: str) -> list:
 def build_flex(blocks, *, guest_name: str = "", images: dict | None = None,
                confirm_text: str = "我想確認空房與價格",
                booking_urls: dict | None = None,
-               checkin: str = "", checkout: str = "") -> dict | None:
+               checkin: str = "", checkout: str = "",
+               links: list | None = None) -> dict | None:
     """parse_room_report 的結果 -> LINE Flex carousel 訊息; 無可用 block 回 None。
+
+    links: 訂房報告中抽出的連結(最多 3 個)--有則 footer 改成各連結的
+    「查看連結」uri 按鈕, 不再加「確認空房/線上訂房」預設按鈕。
 
     images: {民宿名: https 圖片 URL}(有則作 bubble 頭圖; 無則色塊標頭)。
     booking_urls: {民宿名: 訂房網址}(有則按鈕改 uri action「確認訂房」直接開瀏覽器;
@@ -415,19 +419,28 @@ def build_flex(blocks, *, guest_name: str = "", images: dict | None = None,
                                        "color": "#ffffffcc", "wrap": True})
         header["contents"].append({"type": "text", "text": _LABELS.get(b["status"], ""),
                                    "size": "xs", "color": "#ffffffcc"})
-        book_url = _lookup_url(booking_urls, b["hotel"])
-        if book_url:
-            action = {"type": "uri", "label": "線上訂房",
-                      "uri": _with_stay(book_url, checkin, checkout)}
+        if links:
+            footer_btns = [
+                {"type": "button",
+                 "style": "primary" if len(links) == 1 else "secondary",
+                 "action": {"type": "uri",
+                            "label": "查看連結" if len(links) == 1
+                                     else f"查看連結 {i}",
+                            "uri": u}}
+                for i, u in enumerate(links, 1)]
         else:
-            action = {"type": "message", "label": "確認空房", "text": confirm_text}
+            book_url = _lookup_url(booking_urls, b["hotel"])
+            if book_url:
+                action = {"type": "uri", "label": "線上訂房",
+                          "uri": _with_stay(book_url, checkin, checkout)}
+            else:
+                action = {"type": "message", "label": "確認空房", "text": confirm_text}
+            footer_btns = [{"type": "button", "style": "primary", "action": action}]
         bubble = {"type": "bubble", "header": header,
                   "body": {"type": "box", "layout": "vertical", "spacing": "sm",
                            "paddingAll": "12px", "contents": rows},
                   "footer": {"type": "box", "layout": "vertical", "spacing": "sm",
-                             "contents": [
-                                 {"type": "button", "style": "primary", "action": action},
-                             ]}}
+                             "contents": footer_btns}}
         url = str(images.get(b["hotel"]) or "").strip()
         if url:
             bubble["hero"] = {"type": "image", "url": url, "size": "full",
@@ -444,10 +457,11 @@ def build_flex_from_report(report_text: str, *, guest_name: str = "",
                            booking_urls: dict | None = None,
                            checkin: str = "", checkout: str = "") -> dict | None:
     """報告文字 -> Flex 訊息(解析+組卡一步; 失敗回 None)。"""
+    text, links = extract_links(report_text)
     try:
-        return build_flex(parse_room_report(report_text), guest_name=guest_name,
+        return build_flex(parse_room_report(text), guest_name=guest_name,
                           images=images, confirm_text=confirm_text, booking_urls=booking_urls,
-                          checkin=checkin, checkout=checkout)
+                          checkin=checkin, checkout=checkout, links=links)
     except Exception:
         return None
 

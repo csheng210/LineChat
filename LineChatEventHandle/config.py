@@ -287,7 +287,7 @@ CHAT_LINE_MESSAGE_UNREAD_DIR = Path(
 # chat_history 目錄(同步寫入的聊天紀錄; 未讀紀錄以 Unread=true 標記)。
 CHAT_HISTORY_DIR = DATA_DIR / "chat_history"
 # 第一回問題分類的分類 markdown 檔(與 LineChatActions 的 LINE_CHAT_CLASSIFICATION_MD 同一鍵)。
-CLASSIFICATION_MD = Path(os.environ.get("LINE_CHAT_CLASSIFICATION_MD") or (DATA_DIR / "民宿客服問題分類.md"))
+CLASSIFICATION_MD = Path(os.environ.get("LINE_CHAT_CLASSIFICATION_MD") or (REPO.parent / "LineChatActions" / "question_class_rag" / "民宿客服問題分類.md"))
 SYNC_DEBOUNCE_MS = _int("SYNC_DEBOUNCE_MS", 15000)
 SYNC_MAX_BATCH_MS = _int("SYNC_MAX_BATCH_MS", 120000)
 SYNC_DAYS = _int("SYNC_DAYS", 2)

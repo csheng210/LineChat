@@ -1,6 +1,6 @@
 """formats/ - 由 maps.json 分類的 format 子key 選用的 LINE 訊息格式程式。
 
-maps.json 範例: "1. 訂房與房況": {"agent": "room_agent", "ref": "...", "format": "flex_room_card.py"}。
+maps.json 範例: "1. 線上訂房與空房查詢與房間資訊": {"agent": "room_agent", "ref": "...", "format": "flex_room_card.py"}。
 MessageReceviedHandler 把參考內容(text)交給本目錄對應模組的 render(),
 得到 LINE 訊息 dict(例 {"type": "flex", "altText": ..., "contents": ...});
 無 format 或算繪失敗回 None, 呼叫端降級純文字。
@@ -40,6 +40,26 @@ def clean_display_text(text) -> str:
         s = s.replace(lit, real)
     s = re.sub(r"\n{3,}", "\n\n", s)
     return "\n".join(ln.rstrip() for ln in s.split("\n")).strip()
+
+
+_URL_RE = re.compile(r"https?://[^\s\uff0c\u3002\u3001\uff1b\uff01\uff1f\uff08\uff09\u300c\u300d\u300e\u300f\u3010\u3011\u3008\u3009<>\"']+")
+_TRAIL_PUNCT = ".,;:!?"
+
+
+def extract_links(text, limit: int = 3):
+    """抽出文字中的 http(s) 連結 -> (移除連結後文字, [連結])。\n\n
+    依出現順序收集、去重, 最多 limit 個(預設 3); 結尾的中西文標點不視為連結一部分。
+    """
+    found = []
+
+    def _repl(m):
+        u = m.group(0).rstrip(_TRAIL_PUNCT)
+        if u not in found and len(found) < limit:
+            found.append(u)
+        return ""
+
+    cleaned = _URL_RE.sub(_repl, str(text or ""))
+    return cleaned, found
 
 
 def render(name, text, **kwargs):
