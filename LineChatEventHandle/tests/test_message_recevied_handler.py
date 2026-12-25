@@ -24,6 +24,7 @@ _ACTIONS_PY = Path(str(config.ACTIONS_PY_DIR))
 if str(_ACTIONS_PY) not in sys.path:
     sys.path.insert(0, str(_ACTIONS_PY))
 import chat_vllm_anlaysis as anl  # noqa: E402
+import handlers.message_recevied_handler as mrh  # noqa: E402
 from handlers.message_recevied_handler import (  # noqa: E402
     MessageReceviedHandler, _parse_pairs,
 )
@@ -79,6 +80,49 @@ class TestParsePairs(unittest.TestCase):
     def test_bytes_input(self):
         pairs = _parse_pairs(json.dumps(EVENT, ensure_ascii=False).encode("utf-8"))
         self.assertEqual(pairs[0]["content"], "最新的一則")
+
+
+class TestFormatFitCheck(unittest.TestCase):
+    """_build_flex 格式適配檢查: 非通用 format 問 format_agent; 不適配/檢查失敗 -> 通用卡片(策略 B)。"""
+
+    def _run(self, fmt, fit, *, room_summary=False):
+        refs = [{"category": "5. 位置與交通停車", "origin": "doc",
+                 "format": fmt, "text": "位置參考內容"}]
+        calls = []
+
+        def fake_render(f, *a, **k):
+            calls.append(f)
+            return {"type": "flex", "contents": {"type": "bubble"}}
+
+        with mock.patch.object(config, "SUGGEST_FLEX_CARD", True), \
+             mock.patch.object(config, "FLEX_ROOM_SUMMARY", room_summary), \
+             mock.patch.object(mrh.format_fit_agent, "format_fits",
+                               return_value=fit) as ff, \
+             mock.patch.object(mrh.formats, "render", side_effect=fake_render):
+            mrh._build_flex(refs, "王小明", pending="有接送嗎?",
+                            hotel="藍海天晴", reply="您好, 有付費接送服務喔~")
+        return calls, ff
+
+    def test_position_unfit_downgrades_to_general(self):
+        calls, _ = self._run("flex_position_card.py", (False, "主體是接送服務"))
+        self.assertEqual(calls, ["flex_general_card.py"])
+
+    def test_position_check_failed_downgrades_to_general(self):
+        calls, _ = self._run("flex_position_card.py", (None, "呼叫失敗"))
+        self.assertEqual(calls, ["flex_general_card.py"])
+
+    def test_position_fit_keeps_position_card(self):
+        calls, _ = self._run("flex_position_card.py", (True, "純位置"))
+        self.assertEqual(calls, ["flex_position_card.py"])
+
+    def test_room_unfit_downgrades_to_general(self):
+        calls, _ = self._run("flex_room_card.py", (False, "主體是規定"))
+        self.assertEqual(calls, ["flex_general_card.py"])
+
+    def test_general_card_skips_check(self):
+        calls, ff = self._run("flex_general_card.py", (True, ""))
+        self.assertEqual(calls, ["flex_general_card.py"])
+        ff.assert_not_called()
 
 
 class FakeProducer:
@@ -234,7 +278,9 @@ class TestFlush(unittest.TestCase):
                 return refs
 
         with mock.patch.object(config, "SUGGEST_FLEX_CARD", True), \
-             mock.patch.object(config, "FLEX_ROOM_SUMMARY", False):
+             mock.patch.object(config, "FLEX_ROOM_SUMMARY", False), \
+             mock.patch.object(mrh.format_fit_agent, "format_fits",
+                               return_value=(True, "mock 適配")):
             h = self._handler(AgentSuggest())
         payload = json.loads(h._prod.sent[0][1])
         flex = payload["suggestions"][0]["flex"]

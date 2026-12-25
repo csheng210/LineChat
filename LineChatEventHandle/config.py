@@ -159,6 +159,11 @@ LINE_CHANNEL_TOKENS = _load_line_channel_tokens()
 # ON: 第二回參考內容含 room_agent 的房況報告時, 直回客人改用 Flex carousel 卡片
 # (每民宿一個 bubble: 民宿名/房況/房型價格列 + 「確認空房」按鈕)。
 SUGGEST_FLEX_CARD = _bool("SUGGEST_FLEX_CARD", True)
+# 格式適配檢查(format_agent): 算繪前問模型「建議回覆是否適用候選 format 的定位」
+# (formats/fit_rules.py 判準); 不適配/檢查失敗(策略 B) -> 降級 flex_general_card.py。
+# 只檢查非通用 format(flex_position_card/flex_room_card); 未設定/逾时由 timeout 控制。
+FORMAT_FIT_AGENT = _bool("FORMAT_FIT_AGENT", True)
+FORMAT_FIT_AGENT_TIMEOUT_S = _int("FORMAT_FIT_AGENT_TIMEOUT_S", 20)
 # 「確認空房」按鈕採 message action: 客人點按 -> 回傳這段文字給官方帳號,
 # 走正常 webhook 管線(不依賴 postback)。
 FLEX_CONFIRM_TEXT = (os.environ.get("FLEX_CONFIRM_TEXT") or "我想確認空房與價格").strip()

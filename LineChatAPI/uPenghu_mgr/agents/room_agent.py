@@ -12,6 +12,7 @@
 """
 from __future__ import annotations
 
+import datetime as _dt
 import re
 
 from ..api_clients import productbk_api
@@ -30,11 +31,21 @@ SYSTEM_PROMPT = (
 )
 
 
+def system_prompt() -> str:
+    """SYSTEM_PROMPT + 今天日期: 讓模型能正確換算 明年/明天/週末 等相對日期."""
+    today = _dt.date.today()
+    return SYSTEM_PROMPT + (
+        f"\n5) 今天是 {today.isoformat()}。"
+        "『明年/今年/去年』與『明天/週末/下週』等相對日期一律以今天為基準換算"
+        "(例: 今年是 2026 時, 『明年5/1』= 2027-05-01)。"
+    )
+
+
 def build_agent():
     """LangChain 1.x: create_agent 回傳已編譯的 LangGraph 代理圖 (綁空房工具)."""
     from langchain.agents import create_agent
 
-    return create_agent(build_llm(), ROOM_TOOLS, system_prompt=SYSTEM_PROMPT)
+    return create_agent(build_llm(), ROOM_TOOLS, system_prompt=system_prompt())
 
 
 # ---------- 提示詞參數解析 (供後備路徑與除錯) ----------

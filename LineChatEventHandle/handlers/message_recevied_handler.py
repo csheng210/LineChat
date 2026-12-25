@@ -21,6 +21,7 @@ from pathlib import Path
 
 import config
 import formats
+from formats import format_fit_agent
 from handlers.base import TopicHandler
 
 # LineChatActions 的 python 腳本目錄(跨專案 import chat_vllm_suggest)與 RAG 目錄;
@@ -343,6 +344,18 @@ def _build_flex(refs, guest_name: str, pending: str = "", hotel: str = "",
         fmt = "flex_general_card.py"
         text = str(reply).strip()
         print("[reply-suggest] formats: 房況卡片 -> 通用卡片(body=建議回覆, 與管理者同內容)")
+    # 格式適配檢查(format_agent): 非通用 format 問模型回覆內容是否適用其定位;
+    # 不適配/檢查失敗(失敗策略 B) -> 降級通用卡片(body=建議回覆)。
+    if fmt != "flex_general_card.py" and config.FORMAT_FIT_AGENT:
+        judge = str(reply or "").strip() or str(text).strip()
+        fit, reason = format_fit_agent.format_fits(
+            fmt, question=str(pending or "").strip(), reply=judge,
+            timeout_s=config.FORMAT_FIT_AGENT_TIMEOUT_S)
+        if fit is not True:
+            label = "不適配" if fit is False else "檢查失敗"
+            print(f"[reply-suggest] formats: {fmt} 適配檢查 {label}({reason}) -> 通用卡片")
+            fmt = "flex_general_card.py"
+            text = str(reply or "").strip() or str(text).strip()
     cat = str(r.get("category") or "")
     print(f"[reply-suggest] formats: {cat} format={fmt}, 參考內容 {len(text)} 字 -> 算繪中")
     # 訂房日期: 優先客人提問, 其次 agent 報告矩陣日期; 皆無 -> 今天
