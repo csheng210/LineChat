@@ -99,13 +99,19 @@ DEBUG_SEND_ONLY_USER_ID = (os.environ.get("DEBUG_SEND_ONLY_USER_ID") or "").stri
 # 與是否用 reply token 直接回覆客人獨立: ON 時直回成功與否都會通知管理者。預設 ON。
 ALERT_REPLY_SUGGEST_MGR = _bool("ALERT_REPLY_SUGGEST_MGR", True)
 
-# 人工處理管理者通知主輔通道(SuggestionReplyHandler._process_manual):
-# ON(預設)=主 LINE, Telegram 補位; OFF=主 Telegram, LINE 補位; 輔通道只在主失敗時補送。
-# Telegram 未設定(token/chat_id 空)時行為同舊: 只走 LINE 通知。
-MANAGER_ALERT_LINE_PRIMARY = _bool("MANAGER_ALERT_LINE_PRIMARY", True)
+# ---- 管理者通知通道(固定順序: Telegram -> Gmail -> LINE) ----
+# 所有「必須通知管理者」的通知(回覆建議/人工處理/EPC 告警)走 send_manager_alert():
+# Telegram 優先 -> Gmail 補位 -> LINE 補位; 補位通道只在前面通道失敗時接手。
 TELEGRAM_BOT_TOKEN = (os.environ.get("TELEGRAM_BOT_TOKEN") or "").strip()
 TELEGRAM_MANAGER_CHAT_ID = (os.environ.get("TELEGRAM_MANAGER_CHAT_ID") or "").strip()
 TELEGRAM_TIMEOUT_S = _int("TELEGRAM_TIMEOUT_S", 15)
+# Gmail SMTP: 2 步驗證 + 應用程式密碼(16 字元); 三者任一未設定 -> 跳過 Gmail 補位。
+SMTP_USER = (os.environ.get("SMTP_USER") or "").strip()
+SMTP_APP_PASSWORD = (os.environ.get("SMTP_APP_PASSWORD") or "").strip()
+ALERT_EMAIL_RECIPIENT = (os.environ.get("ALERT_EMAIL_RECIPIENT") or "").strip()
+SMTP_HOST = (os.environ.get("SMTP_HOST") or "smtp.gmail.com").strip()
+SMTP_PORT = _int("SMTP_PORT", 587)
+SMTP_TIMEOUT_S = _int("SMTP_TIMEOUT_S", 20)
 
 
 # ---- 聊天紀錄切段: 已結案/未結案 (_two_round_suggest 第二回) ----

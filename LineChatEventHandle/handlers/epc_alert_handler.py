@@ -4,7 +4,7 @@
   - events-epc-alert: insert 腳本/本服務發出的 manual_action_required 告警
     (kind: overbooking 超賣 / room_type_unmatched 房型比不到 / insert_failed 建單失敗 /
      delete_failed / script_timeout)。處理:
-      1) LINE 通知管理者(LINE desktop app, 走 send_line_app_message.py);
+      1) 通知管理者(固定順序 Telegram -> Gmail -> LINE, LINE 走 send_line_app_message.py);
       2) 建 mgr125「待處理需求單」(mgr_demand_insert.py --no-rooms) 當人工工作清單,
          備註含 EPC 確認號, 可用 /demand/listkeyword?keyword=EPC{確認號} 搜到。
   - events-epc-watch-status: watcher 運維事件(session_expired / watch_error) -> 只 LINE 通知。
@@ -20,6 +20,7 @@ import threading
 from datetime import datetime
 
 import config
+from handlers import manager_notify
 from handlers.base import TopicHandler
 
 # kind -> 中文標籤(LINE 訊息/待處理單備註用)
@@ -115,11 +116,13 @@ class EpcAlertHandler(TopicHandler):
     def _process(self, ev: dict) -> None:
         slip = ev.get("event") == "manual_action_required" and config.ALERT_PENDING_SLIP
         text = build_line_message(ev, pending_slip=bool(slip))
-        if config.ALERT_LINE_RECIPIENT:
-            print(f"[epc-alert] LINE 通知 -> {config.ALERT_LINE_RECIPIENT}:\n{text}")
-            self._send_line(text)
+        if manager_notify.any_channel_ready():
+            print(f"[epc-alert] 管理者通知 (Telegram -> Gmail -> LINE):\n{text}")
+            manager_notify.send_manager_alert(
+                [text], subject=text.splitlines()[0] if text else "[EPC 告警]",
+                line_sender=self._send_line)
         else:
-            print("[epc-alert] ALERT_LINE_RECIPIENT 未設定(.env), 跳過 LINE 通知。")
+            print("[epc-alert] Telegram/Gmail/LINE 都未設定, 跳過 EPC 管理者通知。")
         if ev.get("event") == "manual_action_required" and config.ALERT_PENDING_SLIP:
             self._create_pending_slip(ev)
 
@@ -128,7 +131,7 @@ class EpcAlertHandler(TopicHandler):
         py, script = config.ALERT_LINE_PYTHON, config.ALERT_LINE_SCRIPT
         if not (os.path.exists(py) and os.path.exists(script)):
             print(f"[epc-alert] 找不到 LINE 通知腳本/venv, 跳過: {script}")
-            return
+            return 1
         log_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "logs")
         os.makedirs(log_dir, exist_ok=True)
         shot = os.path.join(log_dir, f"epc_alert_{datetime.now():%Y%m%d_%H%M%S}.png")
@@ -139,12 +142,13 @@ class EpcAlertHandler(TopicHandler):
                                capture_output=True, timeout=config.ALERT_LINE_TIMEOUT_S, env=env)
         except subprocess.TimeoutExpired:
             print(f"[epc-alert] LINE 送出逾時 ({config.ALERT_LINE_TIMEOUT_S}s)。")
-            return
+            return 1
         for ln in (r.stdout or b"").decode("utf-8", "replace").splitlines():
             print(f"[epc-alert:line] {ln}")
         for ln in (r.stderr or b"").decode("utf-8", "replace").splitlines():
             print(f"[epc-alert:line:err] {ln}")
         print(f"[epc-alert] LINE 送出完成 rc={r.returncode} (截圖: {shot})")
+        return r.returncode
 
     def _create_pending_slip(self, ev: dict) -> None:
         """mgr125 待處理需求單(mgr_demand_insert.py --no-rooms)。"""

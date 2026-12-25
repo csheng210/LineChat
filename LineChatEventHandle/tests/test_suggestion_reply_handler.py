@@ -22,7 +22,7 @@ from handlers.suggestion_reply_handler import (  # noqa: E402
     build_line_message_parts, build_manual_line_message_parts,
     MANUAL_NOTICE_TEXT, _resolve_channel_token,
 )
-from handlers import telegram_notify  # noqa: E402
+from handlers import email_notify, manager_notify, telegram_notify  # noqa: E402
 
 SUG = {
     "hotelname": "藍海天晴", "name": "王小明",
@@ -127,6 +127,9 @@ class TestManualHandoff(unittest.TestCase):
              mock.patch.object(config, "ALERT_LINE_RECIPIENT", recipient), \
              mock.patch.object(config, "TELEGRAM_BOT_TOKEN", ""), \
              mock.patch.object(config, "TELEGRAM_MANAGER_CHAT_ID", ""), \
+             mock.patch.object(config, "SMTP_USER", ""), \
+             mock.patch.object(config, "SMTP_APP_PASSWORD", ""), \
+             mock.patch.object(config, "ALERT_EMAIL_RECIPIENT", ""), \
              mock.patch.object(h, "_reply_via_token", return_value=notice_ok) as rt:
             h._process([dict(SUG, user_id="U-special", classification=classification)])
         return rt, sent
@@ -190,6 +193,9 @@ class TestManagerThreeMessages(unittest.TestCase):
              mock.patch.object(config, "ALERT_LINE_RECIPIENT", "管理者"), \
              mock.patch.object(config, "TELEGRAM_BOT_TOKEN", ""), \
              mock.patch.object(config, "TELEGRAM_MANAGER_CHAT_ID", ""), \
+             mock.patch.object(config, "SMTP_USER", ""), \
+             mock.patch.object(config, "SMTP_APP_PASSWORD", ""), \
+             mock.patch.object(config, "ALERT_EMAIL_RECIPIENT", ""), \
              mock.patch.object(h, "_reply_via_token", return_value=reply_ok):
             h._process([dict(SUG, user_id="U-special", classification=classification)])
         return sent
@@ -233,63 +239,75 @@ class TestManagerThreeMessages(unittest.TestCase):
 
 
 class TestManagerAlertChannels(unittest.TestCase):
-    """人工處理管理者通知主輔通道: ON=主LINE/輔Telegram; OFF=主Telegram/輔LINE。"""
+    """管理者通知固定順序 Telegram -> Gmail -> LINE(補位只在前面通道失敗時接手)。"""
 
-    def _run(self, *, line_primary, line_ready=True, tg_ready=True, line_rc=0, tg_ok=True):
+    def _run(self, *, tg_ready=True, tg_ok=True, email_ready=True, email_ok=True,
+             line_ready=True, line_rc=0):
         h = SuggestionReplyHandler(producer=None, topics=[config.TOPIC_REPLY_OUT])
-        sent, tg_calls = [], []
+        sent, tg_calls, email_calls = [], [], []
         h._send_line = lambda text: sent.append(text) or line_rc
 
         def fake_tg(text, *, token, chat_id, timeout_s):
             tg_calls.append(text)
             return tg_ok
 
+        def fake_email(body, *, subject, user, password, to, host, port, timeout_s):
+            email_calls.append((subject, body))
+            return email_ok
+
         with mock.patch.multiple(config,
                                  ALERT_LINE_RECIPIENT="管理者" if line_ready else "",
                                  TELEGRAM_BOT_TOKEN="tok" if tg_ready else "",
                                  TELEGRAM_MANAGER_CHAT_ID="123" if tg_ready else "",
                                  TELEGRAM_TIMEOUT_S=5,
-                                 MANAGER_ALERT_LINE_PRIMARY=line_primary,
+                                 SMTP_USER="u@gmail.com" if email_ready else "",
+                                 SMTP_APP_PASSWORD="pw" if email_ready else "",
+                                 ALERT_EMAIL_RECIPIENT="mgr@gmail.com" if email_ready else "",
+                                 SMTP_HOST="smtp.gmail.com", SMTP_PORT=587, SMTP_TIMEOUT_S=5,
                                  DEBUG_SEND_ONLY_SPECIALUSER=True,
                                  DEBUG_SEND_ONLY_USER_ID="U-special"), \
              mock.patch.object(h, "_reply_via_token", return_value=True), \
-             mock.patch.object(telegram_notify, "telegram_send", side_effect=fake_tg):
+             mock.patch.object(telegram_notify, "telegram_send", side_effect=fake_tg), \
+             mock.patch.object(email_notify, "email_send", side_effect=fake_email):
             h._process([dict(SUG, user_id="U-special",
                              classification=[{"category": "12. 其他不屬於上面11個分類", "score": 88}])])
-        return sent, tg_calls
+        return sent, tg_calls, email_calls
 
-    def test_line_primary_success_no_telegram(self):
-        sent, tg = self._run(line_primary=True)
-        self.assertEqual(len(sent), 3)
-        self.assertEqual(tg, [])
-
-    def test_line_primary_fail_telegram_backup(self):
-        sent, tg = self._run(line_primary=True, line_rc=7)
+    def test_telegram_ok_others_idle(self):
+        sent, tg, em = self._run()
         self.assertEqual(len(tg), 3)
-
-    def test_tg_primary_success_no_line(self):
-        sent, tg = self._run(line_primary=False)
-        self.assertEqual(len(tg), 3)
+        self.assertEqual(em, [])
         self.assertEqual(sent, [])
 
-    def test_tg_primary_fail_line_backup(self):
-        sent, tg = self._run(line_primary=False, tg_ok=False)
-        self.assertEqual(len(sent), 3)
-
-    def test_tg_primary_unconfigured_line_backup(self):
-        sent, tg = self._run(line_primary=False, tg_ready=False)
-        self.assertEqual(len(sent), 3)
-        self.assertEqual(tg, [])
-
-    def test_line_primary_unconfigured_telegram_only(self):
-        sent, tg = self._run(line_primary=True, line_ready=False)
+    def test_telegram_fail_gmail_backup(self):
+        sent, tg, em = self._run(tg_ok=False)
         self.assertEqual(len(tg), 3)
+        self.assertEqual(len(em), 1)
+        self.assertIn("[人工處理]", em[0][0])
         self.assertEqual(sent, [])
 
-    def test_both_unconfigured_skips_alert(self):
-        sent, tg = self._run(line_primary=True, line_ready=False, tg_ready=False)
-        self.assertEqual(sent, [])
+    def test_telegram_gmail_fail_line_backup(self):
+        sent, tg, em = self._run(tg_ok=False, email_ok=False)
+        self.assertEqual(len(sent), 3)
+        self.assertEqual(len(em), 1)
+
+    def test_tg_unconfigured_gmail_ok(self):
+        sent, tg, em = self._run(tg_ready=False)
         self.assertEqual(tg, [])
+        self.assertEqual(len(em), 1)
+        self.assertEqual(sent, [])
+
+    def test_tg_gmail_unconfigured_line(self):
+        sent, tg, em = self._run(tg_ready=False, email_ready=False)
+        self.assertEqual(len(sent), 3)
+
+    def test_all_unconfigured_skips(self):
+        sent, tg, em = self._run(tg_ready=False, email_ready=False, line_ready=False)
+        self.assertEqual((sent, tg, em), ([], [], []))
+
+    def test_line_fail_returns_no_channel(self):
+        sent, tg, em = self._run(tg_ok=False, email_ok=False, line_rc=7)
+        self.assertEqual(len(sent), 3)  # 仍嘗試送 LINE, 但全失敗 -> 通知遺失(不報錯)
 
 
 class TestSendManualNotice(unittest.TestCase):
@@ -342,7 +360,9 @@ class TestHandlerDispatch(unittest.TestCase):
         sent = []
         h._send_line = lambda text: sent.append(text)
         sug2 = dict(SUG, hotelname="藍海風晴", name="陳大")
-        with mock.patch.object(config, "ALERT_LINE_RECIPIENT", "管理者"):
+        with mock.patch.multiple(config, ALERT_LINE_RECIPIENT="管理者",
+                                 TELEGRAM_BOT_TOKEN="", TELEGRAM_MANAGER_CHAT_ID="",
+                                 SMTP_USER="", SMTP_APP_PASSWORD="", ALERT_EMAIL_RECIPIENT=""):
             h._process([SUG, sug2])
         self.assertEqual(len(sent), 4)   # 每組 meta+內文(直回失敗無第三則)
         self.assertIn("王小明", sent[0])
@@ -351,7 +371,9 @@ class TestHandlerDispatch(unittest.TestCase):
     def test_process_empty_recipient_skips(self):
         h = self._handler()
         h._send_line = mock.Mock()
-        with mock.patch.object(config, "ALERT_LINE_RECIPIENT", ""):
+        with mock.patch.multiple(config, ALERT_LINE_RECIPIENT="",
+                                 TELEGRAM_BOT_TOKEN="", TELEGRAM_MANAGER_CHAT_ID="",
+                                 SMTP_USER="", SMTP_APP_PASSWORD="", ALERT_EMAIL_RECIPIENT=""):
             h._process([SUG])
         h._send_line.assert_not_called()
 
@@ -401,6 +423,9 @@ class TestDebugDirectReply(unittest.TestCase):
              mock.patch.object(config, "ALERT_LINE_RECIPIENT", "管理者"), \
              mock.patch.object(config, "TELEGRAM_BOT_TOKEN", ""), \
              mock.patch.object(config, "TELEGRAM_MANAGER_CHAT_ID", ""), \
+             mock.patch.object(config, "SMTP_USER", ""), \
+             mock.patch.object(config, "SMTP_APP_PASSWORD", ""), \
+             mock.patch.object(config, "ALERT_EMAIL_RECIPIENT", ""), \
              mock.patch.object(h, "_reply_via_token", return_value=True) as rt:
             h._process([dict(SUG, user_id="U-special")])
         rt.assert_called_once_with("rt-wang", SUG["reply"], "藍海天晴")
@@ -428,6 +453,9 @@ class TestDebugDirectReply(unittest.TestCase):
              mock.patch.object(config, "ALERT_LINE_RECIPIENT", "管理者"), \
              mock.patch.object(config, "TELEGRAM_BOT_TOKEN", ""), \
              mock.patch.object(config, "TELEGRAM_MANAGER_CHAT_ID", ""), \
+             mock.patch.object(config, "SMTP_USER", ""), \
+             mock.patch.object(config, "SMTP_APP_PASSWORD", ""), \
+             mock.patch.object(config, "ALERT_EMAIL_RECIPIENT", ""), \
              mock.patch.object(h, "_reply_via_token", return_value=False):
             h._process([dict(SUG, user_id="U-special")])
         self.assertEqual(len(sent), 2)
@@ -442,6 +470,9 @@ class TestDebugDirectReply(unittest.TestCase):
              mock.patch.object(config, "ALERT_LINE_RECIPIENT", "管理者"), \
              mock.patch.object(config, "TELEGRAM_BOT_TOKEN", ""), \
              mock.patch.object(config, "TELEGRAM_MANAGER_CHAT_ID", ""), \
+             mock.patch.object(config, "SMTP_USER", ""), \
+             mock.patch.object(config, "SMTP_APP_PASSWORD", ""), \
+             mock.patch.object(config, "ALERT_EMAIL_RECIPIENT", ""), \
              mock.patch.object(h, "_reply_via_token") as rt:
             h._process([dict(SUG, user_id="U-other")])
         rt.assert_not_called()
@@ -457,6 +488,9 @@ class TestDebugDirectReply(unittest.TestCase):
              mock.patch.object(config, "ALERT_LINE_RECIPIENT", "管理者"), \
              mock.patch.object(config, "TELEGRAM_BOT_TOKEN", ""), \
              mock.patch.object(config, "TELEGRAM_MANAGER_CHAT_ID", ""), \
+             mock.patch.object(config, "SMTP_USER", ""), \
+             mock.patch.object(config, "SMTP_APP_PASSWORD", ""), \
+             mock.patch.object(config, "ALERT_EMAIL_RECIPIENT", ""), \
              mock.patch.object(h, "_reply_via_token", return_value=True) as rt:
             h._process([dict(SUG, user_id="U-anyone")])
         rt.assert_called_once()

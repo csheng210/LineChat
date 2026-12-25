@@ -89,7 +89,9 @@ class TestHandlerDispatch(unittest.TestCase):
         lines, slips = [], []
         h._send_line = lambda text: lines.append(text)
         h._create_pending_slip = lambda ev: slips.append(ev)
-        with mock.patch.multiple(config, ALERT_PENDING_SLIP=True, ALERT_LINE_RECIPIENT="管理者"):
+        with mock.patch.multiple(config, ALERT_PENDING_SLIP=True, ALERT_LINE_RECIPIENT="管理者",
+                                 TELEGRAM_BOT_TOKEN="", TELEGRAM_MANAGER_CHAT_ID="",
+                                 SMTP_USER="", SMTP_APP_PASSWORD="", ALERT_EMAIL_RECIPIENT=""):
             h._process(MANUAL_EV)
         self.assertEqual(len(lines), 1)
         self.assertIn("2625677105", lines[0])
@@ -101,7 +103,9 @@ class TestHandlerDispatch(unittest.TestCase):
         lines, slips = [], []
         h._send_line = lambda text: lines.append(text)
         h._create_pending_slip = lambda ev: slips.append(ev)
-        with mock.patch.object(config, "ALERT_LINE_RECIPIENT", "管理者"):
+        with mock.patch.multiple(config, ALERT_LINE_RECIPIENT="管理者",
+                                 TELEGRAM_BOT_TOKEN="", TELEGRAM_MANAGER_CHAT_ID="",
+                                 SMTP_USER="", SMTP_APP_PASSWORD="", ALERT_EMAIL_RECIPIENT=""):
             h._process({"event": "watch_error", "source": "epc-watcher", "detail": "boom"})
         self.assertEqual(len(lines), 1)
         self.assertEqual(slips, [])
@@ -111,7 +115,9 @@ class TestHandlerDispatch(unittest.TestCase):
         lines, slips = [], []
         h._send_line = lambda text: lines.append(text)
         h._create_pending_slip = lambda ev: slips.append(ev)
-        with mock.patch.multiple(config, ALERT_PENDING_SLIP=True, ALERT_LINE_RECIPIENT=""):
+        with mock.patch.multiple(config, ALERT_PENDING_SLIP=True, ALERT_LINE_RECIPIENT="",
+                                 TELEGRAM_BOT_TOKEN="", TELEGRAM_MANAGER_CHAT_ID="",
+                                 SMTP_USER="", SMTP_APP_PASSWORD="", ALERT_EMAIL_RECIPIENT=""):
             h._process(MANUAL_EV)
         self.assertEqual(lines, [])       # 未設定收件人 -> 不發 LINE
         self.assertEqual(len(slips), 1)   # 待處理單仍建
