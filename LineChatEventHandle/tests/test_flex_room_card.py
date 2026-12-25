@@ -361,7 +361,7 @@ class TestBuildFlex(unittest.TestCase):
         btns = bubble["footer"]["contents"]
         self.assertEqual(len(btns), 1)
         self.assertEqual(btns[0]["action"]["type"], "uri")
-        self.assertEqual(btns[0]["action"]["label"], "查看連結")
+        self.assertEqual(btns[0]["action"]["label"], "詳細說明")
         self.assertEqual(btns[0]["action"]["uri"], "https://example.com/rooms")
 if __name__ == "__main__":
     unittest.main()

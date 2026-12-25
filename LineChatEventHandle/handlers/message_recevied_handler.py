@@ -212,6 +212,22 @@ def _step0_sticker_simple_reply(chat_path, person):
         return None
 
 
+def _pending_is_last_msg(chat_path, person, pending):
+    """歷史檔最後一則訊息是否就是客人這則 pending(sender==person 且內容相同)。"""
+    try:
+        data = json.loads(Path(chat_path).read_text(encoding="utf-8"))
+        msgs = data.get("messages") if isinstance(data, dict) else data
+        if not isinstance(msgs, list) or not msgs:
+            return False
+        last = msgs[-1]
+        if not isinstance(last, dict):
+            return False
+        return (str(last.get("sender") or "").strip() == str(person or "").strip()
+                and str(last.get("content") or "").strip() == str(pending or "").strip())
+    except Exception:
+        return False
+
+
 def _two_round_suggest(mod, anlz, hotel, person, content, *, chat_dir, rag_dir, cls_path):
     """兩回模型呼叫產出建議回覆。
 
@@ -250,6 +266,17 @@ def _two_round_suggest(mod, anlz, hotel, person, content, *, chat_dir, rag_dir, 
         analysis, _atext, _ausage = anlz.analyze_chat_file(
             str(analyze_path), str(cls_path), chat_dir=str(chat_dir), save_debug=True,
         )
+        # 護欄: pending 已是歷史檔最後一則客人訊息(尚未被回覆), 第一回卻判「已結案」
+        # (例: 客人重複問之前已回覆過的問題, 模型誤以為已結案) -> 重分類一次,
+        # 避免空分類誤走人工處理。
+        if (analysis.get("parse_ok")
+                and str(analysis.get("final_status")) == "已結案"
+                and not (analysis.get("classification") or [])
+                and pending and _pending_is_last_msg(analyze_path, person, pending)):
+            print("[reply-suggest] 第一回將客人最新提問誤判為已結案 -> 重新分類一次")
+            analysis, _atext, _ausage = anlz.analyze_chat_file(
+                str(analyze_path), str(cls_path), chat_dir=str(chat_dir), save_debug=True,
+            )
         classification = analysis.get("classification") or []
         if not pending:
             pending = analysis.get("pending_question") or ""
@@ -370,13 +397,20 @@ def _build_flex(refs, guest_name: str, pending: str = "", hotel: str = "",
     if not checkin:
         checkin = checkout = date.today().isoformat()
     print(f"[reply-suggest] formats: 訂房日期 from={checkin} to={checkout}")
-    msg = formats.render(fmt, text, guest_name=guest_name,
-                         images=config.FLEX_IMAGE_URLS,
-                         confirm_text=config.FLEX_CONFIRM_TEXT,
-                         booking_urls=config.FLEX_BOOKING_URLS,
-                         checkin=checkin, checkout=checkout,
-                         hotel_name=hotel,
-                         contact_urls=config.FLEX_CONTACT_URLS)
+    rkwargs = dict(guest_name=guest_name,
+                   images=config.FLEX_IMAGE_URLS,
+                   confirm_text=config.FLEX_CONFIRM_TEXT,
+                   booking_urls=config.FLEX_BOOKING_URLS,
+                   checkin=checkin, checkout=checkout,
+                   hotel_name=hotel,
+                   contact_urls=config.FLEX_CONTACT_URLS)
+    msg = formats.render(fmt, text, **rkwargs)
+    # 專屬格式算繪失敗(例參考文檔段結構改了認不出來) -> 降級通用卡片, 不再退純文字。
+    if not msg and fmt != "flex_general_card.py":
+        fb = str(reply or "").strip() or str(text).strip()
+        if fb:
+            print(f"[reply-suggest] formats: {fmt} 算繪失敗/內容認不出來 -> 降級 flex_general_card.py (body={len(fb)} 字)")
+            msg = formats.render("flex_general_card.py", fb, **rkwargs)
     if not msg:
         head = text[:120].replace("\n", " ")
         print(f"[reply-suggest] formats: {fmt} 算繪失敗/內容認不出來, 降級純文字; 內容開頭: {head}")

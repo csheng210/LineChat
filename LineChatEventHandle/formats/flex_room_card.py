@@ -20,7 +20,7 @@ from __future__ import annotations
 import re
 from datetime import date, timedelta
 
-from formats import clean_display_text, extract_links
+from formats import clean_display_text, extract_links, link_button_label
 
 # 民宿粗體標題: **飛樂米（全年價，每晚 NT$2,280）** / **藍海天晴（大旺季）**
 _HOTEL_RE = re.compile(r"^\*\*(.+?)\*\*\s*(.*)$")
@@ -424,10 +424,9 @@ def build_flex(blocks, *, guest_name: str = "", images: dict | None = None,
                 {"type": "button",
                  "style": "primary" if len(links) == 1 else "secondary",
                  "action": {"type": "uri",
-                            "label": "查看連結" if len(links) == 1
-                                     else f"查看連結 {i}",
-                            "uri": u}}
-                for i, u in enumerate(links, 1)]
+                            "label": link_button_label(lk, i, len(links)),
+                            "uri": lk["url"]}}
+                for i, lk in enumerate(links, 1)]
         else:
             book_url = _lookup_url(booking_urls, b["hotel"])
             if book_url:

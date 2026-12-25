@@ -18,7 +18,7 @@
 用法:
     python chat_vllm_suggest.py "某對話.json" --start-index 3 --end-index 9 \
         --final-status 等待回覆 --pending-question "客人想改送碼頭時間" \
-        --classification-json '[{"category":"5. 民宿位置與交通停車與接駁服務","score":85}]'
+        --classification-json '[{"category":"5. 民宿介紹與民宿位置與交通停車與接駁服務","score":85}]'
 """
 
 import argparse
@@ -69,7 +69,7 @@ SUGGEST_CONTRACT = """
 ## 輸出格式(務必遵守)
 你只會輸出一個 JSON 物件，不要任何前後綴、解釋或 Markdown 圍欄：
 {
-  "reply": "建議回覆全文。繁體中文，語氣親切專業，可直接傳給客人；換行一律用『反斜線 + n』的轉義序列，不要使用 Markdown 標題、表格或圍欄",
+  "reply": "建議回覆全文。繁體中文，語氣親切專業，可直接傳給客人；換行一律用『反斜線 + n』的轉義序列，不要使用 Markdown 表格或圍欄；當回覆內容自然分成 2~4 個可獨立閱讀的區塊時(例如三家民宿空況各一塊、最後一塊補充說明)，每個區塊以『## 小標題』起頭；單一主題就整段內文、不加標題",
   "basis": ["回覆裡每個資訊點的依據，摘述參考資料的重點；若完全沒有依據則為空陣列 []"],
   "caveat": "若參考資料不足以完整回答，或該事項需要臨場確認(當下房況、即時價格、車輛庫存等)，說明客服該先確認什麼；完全沒問題則填 null"
 }
@@ -79,6 +79,8 @@ SUGGEST_CONTRACT = """
 - 先看【待回覆問題】與【問題分類與分數】，重點回應分數最高的類別，其餘類別只在相關時一併涵蓋。
 - reply 要簡短好讀：先回答客人的核心問題，再補必要資訊，最後以一句收尾(例如歡迎再問)。
 - 若客人已自報姓名或暱稱，reply 可自然稱呼；沒有就不強行加。
+- 分塊僅在有明顯獨立主題時使用，塊數以 2~4 塊為限；下游會把多塊轉成左右滑動卡片(Flex carousel)，單塊則是一張卡。
+- 回覆中要放連結時，一律寫成 markdown 格式 [連結文字](完整網址)，例：[藍海天晴位置](https://maps.app.goo.gl/xxx)；「連結文字」會成為客人畫面上的按鈕文字，請下具體有意義的名稱(例如「藍海天晴位置」)，不要寫「連結」「此處」。
 """
 
 
@@ -152,7 +154,7 @@ def load_maps(rag_dir):
 
 
 def _num_of(label):
-    """'5. 民宿位置與交通停車與接駁服務' -> 5; 拿不到就回 None。"""
+    """'5. 民宿介紹與民宿位置與交通停車與接駁服務' -> 5; 拿不到就回 None。"""
     head = str(label or "").strip().split(".")[0]
     return int(head) if head.isdigit() else None
 
@@ -612,7 +614,7 @@ def main():
     parser.add_argument("--rag-dir", default=str(DEFAULT_RAG_DIR),
                         help="question_class_rag 目錄(內含 maps.json 與 reference/)")
     parser.add_argument("--classification-json", default=None, dest="classification_json",
-                        help='問題分類與分數: JSON 陣列字串或 JSON 檔, 例 [{"category":"5. 民宿位置與交通停車與接駁服務","score":85}]')
+                        help='問題分類與分數: JSON 陣列字串或 JSON 檔, 例 [{"category":"5. 民宿介紹與民宿位置與交通停車與接駁服務","score":85}]')
     parser.add_argument("--category", default=None, help="單一類別標籤(搭配 --score 使用)")
     parser.add_argument("--score", type=int, default=100, help="單一類別分數(預設 100)")
     parser.add_argument("--final-status", default=None, dest="final_status")

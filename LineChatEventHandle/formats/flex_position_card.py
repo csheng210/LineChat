@@ -1,13 +1,13 @@
-"""formats/flex_position_card.py - 位置輪播卡片(分類 5: 民宿位置與交通停車與接駁服務)。
+"""formats/flex_position_card.py - 位置輪播卡片(分類 5: 民宿介紹與民宿位置與交通停車與接駁服務)。
 
 左右滑動檢視三家民宿的位置, 共三頁:
     第 1 頁 = 當下聊天的民宿(hotel_name), 第 2~3 頁 = 另外兩家(文件順序)。
     每頁: 外觀照(FLEX_IMAGE_URLS hero) + 民宿名稱 + 地址/位置簡介
           + 「Google 導航」uri 按鈕(開啟 Google Map 導航到民宿)。
 
-資料來源: question_class_rag/reference/05-民宿位置與交通停車與接駁服務.md, 段結構约定:
+資料來源: question_class_rag/reference/05-民宿介紹與民宿位置與交通停車與接駁服務.md, 段結構约定:
 
-    # 澎湖民宿-藍海風晴 民宿位置
+    # 澎湖民宿-藍海風晴 民宿介紹與位置   (亦接受 民宿位置/民宿介紹 結尾)
     ...
     ## 位置簡介
     (intro 文字)
@@ -34,7 +34,7 @@ _GMAP_LABEL = "Google 導航"
 _HEADER_COLOR = "#1a7f6b"
 _INTRO_MAX = 72
 
-_SECTION_RE = re.compile(r"^#\s*(.+?)\s*民宿位置\s*$", re.MULTILINE)
+_SECTION_RE = re.compile(r"^#\s*(.+?)\s*民宿(?:介紹與位置|位置|介紹)\s*$", re.MULTILINE)
 _ADDR_RE = re.compile(r"地址\s*[:：]\s*(\S+)")
 _GMAP_RE = re.compile(r"google\s*位置\s*[:：]\s*(https?://\S+)", re.IGNORECASE)
 

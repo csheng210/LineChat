@@ -49,19 +49,17 @@ class TestFlexGeneralCard(unittest.TestCase):
         self.assertEqual(a["type"], "message")
         self.assertEqual(a["label"], "聯絡我們")
 
-    def test_booking_button_added(self):
-        """有訂房網址 -> footer 加「線上訂房」uri 按鈕(帶日期)置前, 聯絡我們轉 secondary。"""
+    def test_booking_button_not_generated(self):
+        """線上訂房按鈕不再預設產生: body 無連結時只有「聯絡我們」(primary)。"""
         flex = build_flex("您好, 5/21-5/23 可訂。", hotel_name="藍海天晴",
                           contact_urls={"藍海天晴": "https://lin.ee/x"},
                           booking_urls={"藍海天晴": "http://x/book/?no=105"},
                           checkin="2027-05-21", checkout="2027-05-23")
         btns = flex["contents"]["footer"]["contents"]
-        self.assertEqual(len(btns), 2)
-        self.assertEqual(btns[0]["action"]["label"], "線上訂房")
-        self.assertEqual(btns[0]["action"]["uri"],
-                         "http://x/book/?no=105&from=2027-05-21&to=2027-05-23")
-        self.assertEqual(btns[1]["action"]["label"], "聯絡我們")
-        self.assertEqual(btns[1]["style"], "secondary")
+        self.assertEqual(len(btns), 1)
+        self.assertEqual(btns[0]["action"]["label"], "聯絡我們")
+        self.assertEqual(btns[0]["action"]["uri"], "https://lin.ee/x")
+        self.assertEqual(btns[0]["style"], "primary")
 
     def test_no_booking_urls_single_contact_button(self):
         flex = build_flex("您好", hotel_name="藍海天晴",
@@ -83,10 +81,11 @@ class TestFlexGeneralCard(unittest.TestCase):
                           booking_urls={"藍海天晴": "http://x/book"})
         btns = flex["contents"]["footer"]["contents"]
         self.assertEqual(len(btns), 2)
-        self.assertEqual(btns[0]["action"]["label"], "查看連結 1")
+        self.assertEqual(btns[0]["action"]["label"], "花火節資訊")
         self.assertEqual(btns[0]["action"]["uri"],
                          "https://www.summer-blue.com/Penghu.aspx/Firework")
         self.assertEqual(btns[1]["action"]["uri"], "https://example.com/a?b=1")
+        self.assertEqual(btns[1]["action"]["label"], "詳情")
         body = flex["contents"]["body"]["contents"][0]["text"]
         self.assertNotIn("http", body)
 
@@ -94,7 +93,7 @@ class TestFlexGeneralCard(unittest.TestCase):
         flex = build_flex("請參閱 https://example.com/x")
         btns = flex["contents"]["footer"]["contents"]
         self.assertEqual(len(btns), 1)
-        self.assertEqual(btns[0]["action"]["label"], "查看連結")
+        self.assertEqual(btns[0]["action"]["label"], "請參閱")
         self.assertEqual(btns[0]["action"]["uri"], "https://example.com/x")
         # 去掉連結後 body 為空 -> 保留原文
         flex2 = build_flex("https://example.com/x")

@@ -86,7 +86,7 @@ class TestFormatFitCheck(unittest.TestCase):
     """_build_flex 格式適配檢查: 非通用 format 問 format_agent; 不適配/檢查失敗 -> 通用卡片(策略 B)。"""
 
     def _run(self, fmt, fit, *, room_summary=False):
-        refs = [{"category": "5. 民宿位置與交通停車與接駁服務", "origin": "doc",
+        refs = [{"category": "5. 民宿介紹與民宿位置與交通停車與接駁服務", "origin": "doc",
                  "format": fmt, "text": "位置參考內容"}]
         calls = []
 
@@ -169,7 +169,7 @@ class FakeAnalysis:
 
     def analyze_chat_file(self, chat_arg, classification_path=None, **kwargs):
         return ({"ok": True, "parse_ok": True,
-                 "classification": [{"category": "5. 民宿位置與交通停車與接駁服務", "score": 85}],
+                 "classification": [{"category": "5. 民宿介紹與民宿位置與交通停車與接駁服務", "score": 85}],
                  "pending_question": "怎麼過去?",
                  "final_status": "待回覆", "summary": "摘要",
                  "open_start_index": 4,
@@ -253,16 +253,16 @@ class TestFlush(unittest.TestCase):
         self.assertEqual(s0["user_id"], "U-wang")
         self.assertEqual(payload["suggestions"][1]["user_id"], "")
         # 兩回流程: 分類來自第一回, pending_question 優先用事件帶入的最新訊息
-        self.assertEqual(s0["classification"], [{"category": "5. 民宿位置與交通停車與接駁服務", "score": 85}])
+        self.assertEqual(s0["classification"], [{"category": "5. 民宿介紹與民宿位置與交通停車與接駁服務", "score": 85}])
         self.assertEqual(s0["pending_question"], "最新的一則")
         # 事件 content 為空的客人: pending_question 退回第一回分析結果
         s1 = payload["suggestions"][1]
         self.assertEqual(s1["pending_question"], "怎麼過去?")
         # 第二回確實收到分類 + 參考內容 + pending_question
         chat_arg, cls, pending, refs = suggest.calls[0]
-        self.assertEqual(cls, [{"category": "5. 民宿位置與交通停車與接駁服務", "score": 85}])
+        self.assertEqual(cls, [{"category": "5. 民宿介紹與民宿位置與交通停車與接駁服務", "score": 85}])
         self.assertEqual(pending, "最新的一則")
-        self.assertEqual([r["category"] for r in refs], ["5. 民宿位置與交通停車與接駁服務"])
+        self.assertEqual([r["category"] for r in refs], ["5. 民宿介紹與民宿位置與交通停車與接駁服務"])
 
     def test_agent_ref_produces_flex_card(self):
         """第二回參考含 room_agent 報告(origin=agent) -> suggestions[].flex 為 Flex carousel。"""
@@ -359,6 +359,26 @@ class TestFlush(unittest.TestCase):
         self.assertEqual(flex["type"], "flex")
         self.assertEqual(flex["contents"]["header"]["contents"][0]["text"], "AI客服回覆")
         # body 用第二回的建議回覆(FakeSuggest: 回覆給王小明)
+        self.assertIn("回覆給", flex["contents"]["body"]["contents"][0]["text"])
+
+    def test_position_render_fail_falls_back_to_general_card(self):
+        """flex_position_card.py 算繪失敗(參考文字認不出來) -> 降級通用卡片, 不退純文字。"""
+        class PosSuggest(FakeSuggest):
+            def collect_references(self, classification, **kwargs):
+                return [{"category": "5. 民宿介紹與民宿位置與交通停車與接駁服務",
+                         "origin": "doc", "format": "flex_position_card.py",
+                         "text": "這是一段完全認不出來的參考文字"}]
+
+        with mock.patch.object(config, "SUGGEST_FLEX_CARD", True), \
+             mock.patch.object(mrh.format_fit_agent, "format_fits",
+                               return_value=(True, "mock 適配")):
+            h = self._handler(PosSuggest())
+        payload = json.loads(h._prod.sent[0][1])
+        flex = payload["suggestions"][0]["flex"]
+        self.assertIsNotNone(flex)
+        self.assertEqual(flex["contents"]["type"], "bubble")
+        self.assertEqual(flex["contents"]["header"]["contents"][0]["text"], "AI客服回覆")
+        # body = 第二回的建議回覆
         self.assertIn("回覆給", flex["contents"]["body"]["contents"][0]["text"])
 
     def test_no_analysis_degrades_to_empty_classification(self):
@@ -458,6 +478,47 @@ class TestAugmentChatWithPending(unittest.TestCase):
             out, aug = mrh._augment_chat_with_pending(f, "person", "新问题")
             self.assertFalse(aug)
             self.assertEqual(out, f)
+
+
+class TestPendingIsLastMsg(unittest.TestCase):
+    """_pending_is_last_msg: 歷史檔最後一則是否就是客人 pending(重分類護欄用)。"""
+
+    def _chat(self, tmp: Path, msgs) -> Path:
+        f = tmp / "acct-2026_12_25-person.json"
+        f.write_text(json.dumps({"account": "acct", "person": "person",
+                                 "messages": msgs}, ensure_ascii=False),
+                     encoding="utf-8")
+        return f
+
+    def test_true_when_last_msg_is_pending(self):
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            f = self._chat(tmp, [
+                {"content": "民宿介紹一下", "sender": "acct", "time": "17:42"},
+                {"content": "民宿介紹一下", "sender": "person", "time": "17:48"},
+            ])
+            self.assertTrue(mrh._pending_is_last_msg(f, "person", "民宿介紹一下"))
+
+    def test_false_when_last_msg_is_our_reply(self):
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            f = self._chat(tmp, [
+                {"content": "民宿介紹一下", "sender": "person", "time": "17:48"},
+                {"content": "AI客服回覆 ...", "sender": "acct", "time": "17:49"},
+            ])
+            self.assertFalse(mrh._pending_is_last_msg(f, "person", "民宿介紹一下"))
+
+    def test_false_when_sender_differs(self):
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            f = self._chat(tmp, [{"content": "民宿介紹一下", "sender": "其他人", "time": "17:48"}])
+            self.assertFalse(mrh._pending_is_last_msg(f, "person", "民宿介紹一下"))
+
+    def test_false_on_bad_file(self):
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / "bad.json"
+            f.write_text("{not json", encoding="utf-8")
+            self.assertFalse(mrh._pending_is_last_msg(f, "person", "x"))
 
 
 class TestStep0StickerQuickReply(unittest.TestCase):

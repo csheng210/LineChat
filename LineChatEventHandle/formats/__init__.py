@@ -43,23 +43,56 @@ def clean_display_text(text) -> str:
 
 
 _URL_RE = re.compile(r"https?://[^\s\uff0c\u3002\u3001\uff1b\uff01\uff1f\uff08\uff09\u300c\u300d\u300e\u300f\u3010\u3011\u3008\u3009<>\"']+")
+_MD_LINK_RE = re.compile(r"\[([^\]\n]{1,20})\]\((https?://[^)\s]+)\)")
 _TRAIL_PUNCT = ".,;:!?"
+_CJK_RE = re.compile(r"[\u4e00-\u9fff]")
 
 
 def extract_links(text, limit: int = 3):
-    """抽出文字中的 http(s) 連結 -> (移除連結後文字, [連結])。\n\n
-    依出現順序收集、去重, 最多 limit 個(預設 3); 結尾的中西文標點不視為連結一部分。
-    """
-    found = []
+    """抽出文字中的連結 -> (移除連結後文字, [ {"url":..., "label":...} ])。
 
-    def _repl(m):
-        u = m.group(0).rstrip(_TRAIL_PUNCT)
-        if u not in found and len(found) < limit:
-            found.append(u)
+    兩種來源, 依出現順序收集、去重, 最多 limit 個(預設 3):
+      1. markdown 連結 [按鈕文字](https://...)          -> label = 按鈕文字
+      2. 裸網址: 取同一行網址前最近一段文字(以：:、，,。；;（( 切段,
+         含中文且 <=16 字)                                -> label = 該段文字
+    取不到 label 時留空, 呼叫端用 link_button_label() 給預設文字。
+    """
+    s = str(text or "")
+    links = []
+
+    def add(url, label=""):
+        url = str(url or "").rstrip(_TRAIL_PUNCT)
+        if not url or len(links) >= limit:
+            return ""
+        if any(l["url"] == url for l in links):
+            return ""
+        links.append({"url": url, "label": str(label or "").strip()[:16]})
         return ""
 
-    cleaned = _URL_RE.sub(_repl, str(text or ""))
-    return cleaned, found
+    def _md_repl(m):
+        return add(m.group(2), m.group(1))
+
+    s = _MD_LINK_RE.sub(_md_repl, s)
+
+    def _bare_repl(m):
+        line_start = s.rfind("\n", 0, m.start()) + 1
+        prev = s[line_start:m.start()]
+        pieces = [x for x in re.split(r"[\uff1a:\u3001\uff0c,\u3002\uff1b;\uff08(]", prev)
+                       if x.strip()]
+        piece = pieces[-1].strip() if pieces else ""
+        label = piece if (1 < len(piece) <= 16 and _CJK_RE.search(piece)) else ""
+        return add(m.group(0), label)
+
+    cleaned = _URL_RE.sub(_bare_repl, s)
+    return cleaned, links
+
+
+def link_button_label(lk, index: int, total: int) -> str:
+    """連結 dict -> 按鈕文字: 優先用連結自帶文字; 否則「查看連結」(多條加編號)。"""
+    label = str((lk or {}).get("label") or "").strip()
+    if label:
+        return label
+    return "查看連結" if total == 1 else f"查看連結 {index}"
 
 
 def render(name, text, **kwargs):

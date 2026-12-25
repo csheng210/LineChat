@@ -1,4 +1,4 @@
-r"""tests/test_flex_position_card.py - 位置輪播卡片(分類 5: 民宿位置與交通停車與接駁服務)。
+r"""tests/test_flex_position_card.py - 位置輪播卡片(分類 5: 民宿介紹與民宿位置與交通停車與接駁服務)。
 
 在 LineChatEventHandle 目錄執行:
   .venv\Scripts\python.exe -m unittest discover -s tests -v
@@ -152,6 +152,24 @@ class TestFlexPositionCard(unittest.TestCase):
         msg = render(DOC, guest_name="王小明", hotel_name="澎湖民宿藍海天晴")
         self.assertIn("藍海天晴", msg["altText"])
         self.assertIn("王小明", msg["altText"])
+
+
+    def test_heading_intro_variant_parsed(self):
+        """md 段標題變體: 『民宿介紹與位置』(2026-12-25 改名後) 也要認得。"""
+        doc = ("# 澎湖民宿-藍海風晴 民宿介紹與位置\n\n"
+               "## 位置簡介\n\n"
+               "藍海風晴民宿位於馬公本島的澎南區, 近山水沙灘。\n\n"
+               "## 民宿介紹官網\n\nhttps://example.com\n\n"
+               "## 地址\n\n地址:澎湖縣馬公市山水里17-21號\n"
+               "google 位置: https://maps.app.goo.gl/FENGCHING\n")
+        msg = render(doc, guest_name="王小明", hotel_name="澎湖民宿藍海天晴")
+        self.assertIsNotNone(msg)
+        bubbles = msg["contents"]["contents"]
+        self.assertEqual(len(bubbles), 1)
+        addr = bubbles[0]["body"]["contents"][0]["text"]
+        self.assertIn("17-21號", addr)
+        self.assertEqual(bubbles[0]["footer"]["contents"][0]["action"]["uri"],
+                         "https://maps.app.goo.gl/FENGCHING")
 
 
 if __name__ == "__main__":

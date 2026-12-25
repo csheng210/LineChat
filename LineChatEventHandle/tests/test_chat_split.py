@@ -22,7 +22,7 @@ if str(_ACTIONS_PY) not in sys.path:
 
 import chat_vllm_anlaysis as anl  # noqa: E402
 
-_CATS = ["1. 線上訂房與空房查詢與房間資訊", "5. 民宿位置與交通停車與接駁服務"]
+_CATS = ["1. 線上訂房與空房查詢與房間資訊", "5. 民宿介紹與民宿位置與交通停車與接駁服務"]
 _MSGS = [{"text": f"m{i}", "from": "客人"} for i in range(1, 6)]
 _CHAT = json.dumps({"messages": _MSGS}, ensure_ascii=False)
 
