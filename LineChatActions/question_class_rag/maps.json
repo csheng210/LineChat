@@ -2,65 +2,65 @@
   "_comment": "問題分類 -> 參考文檔。key 請與 同目錄 民宿客服問題分類.md 的 ## 標題完全一致; value 為相對於本檔的檔名(或含子目錄路径)。format(選填): 參考內容的訊息格式程式名(LineChatEventHandle/formats/ 目錄), 例 flex_room_card.py; 無則預設 flex_general_card.py。第 11 類(聊天貼圖回覆)命中時走 AI 回覆; 第 12 類(其他不屬於上面11個分類)命中時走人工處理流程(SuggestionReplyHandler: reply token 通知客人轉人工 + LINE 通知管理者協助回覆)。",
   "baseDir": "reference",
   "map": {
-    "1. 線上訂房與空房查詢與房間資訊": {
-      "agent":"room_agent",
-      "ref":"01-線上訂房與空房查詢與房間資訊.md",
-      "format":"flex_room_card.py"
+    "1. 線上訂房": {
+      "agent": "room_booking_agent",
+      "ref": "01-線上訂房.md",
+      "format": "flex_general_card.py"
     },
-    "2. 房間價格與優惠方案": {
-      "agent":"",
-      "ref":"02-房間價格與優惠方案.md",
-      "format":"flex_general_card.py"
+    "2. 空房查詢與房間資訊價格": {
+      "agent": "",
+      "ref": "02-空房查詢與房間資訊價格.md",
+      "format": "flex_general_card.py"
     },
     "3. 訂房須知與付款與取消訂房": {
-      "agent":"",
-      "ref":"03-訂房須知與付款與取消訂房.md",
-      "format":"flex_general_card.py"
+      "agent": "",
+      "ref": "03-訂房須知與付款與取消訂房.md",
+      "format": "flex_general_card.py"
     },
     "4. 澎湖摩西分海時間": {
-      "agent":"",
-      "ref":"04-澎湖摩西分海時間.md",
-      "format":"flex_general_card.py"
+      "agent": "",
+      "ref": "04-澎湖摩西分海時間.md",
+      "format": "flex_general_card.py"
     },
     "5. 民宿介紹與民宿位置與交通停車與接駁服務": {
-      "agent":"",
-      "ref":"05-民宿介紹與民宿位置與交通停車與接駁服務.md",
-      "format":"flex_position_card.py"
+      "agent": "",
+      "ref": "05-民宿介紹與民宿位置與交通停車與接駁服務.md",
+      "format": "flex_position_card.py"
     },
     "6. 房間設施與房間備品與洗衣服務與打掃服務": {
-      "agent":"",
-      "ref":"06-房間設施與房間備品與洗衣服務與打掃服務.md",
-      "format":"flex_general_card.py"
+      "agent": "",
+      "ref": "06-房間設施與房間備品與洗衣服務與打掃服務.md",
+      "format": "flex_general_card.py"
     },
     "7. 入住須知與入住退房時間與住宿規定": {
-      "agent":"",
-      "ref":"07-入住須知與入住退房時間與住宿規定.md",
-      "format":"flex_general_card.py"
+      "agent": "",
+      "ref": "07-入住須知與入住退房時間與住宿規定.md",
+      "format": "flex_general_card.py"
     },
     "8. 訂單查詢與訂單變更與訂單取消": {
-      "agent":"",
-      "ref":"08-訂單查詢與訂單變更與訂單取消.md",
-      "format":"flex_general_card.py"
+      "agent": "",
+      "ref": "08-訂單查詢與訂單變更與訂單取消.md",
+      "format": "flex_general_card.py"
     },
     "9. 澎湖花火節活動資訊": {
-      "agent":"",
-      "ref":"09-澎湖花火節活動資訊.md",
-      "format":"flex_general_card.py"
+      "agent": "",
+      "ref": "09-澎湖花火節活動資訊.md",
+      "format": "flex_general_card.py"
     },
     "10. 澎湖行程推薦與澎湖租車與代訂船票與代訂機票": {
-      "agent":"",
-      "ref":"10-澎湖行程推薦與澎湖租車與代訂船票與代訂機票.md",
-      "format":"flex_general_card.py"
+      "agent": "",
+      "ref": "10-澎湖行程推薦與澎湖租車與代訂船票與代訂機票.md",
+      "format": "flex_general_card.py"
     },
     "11. 聊天貼圖回覆": {
-      "agent":"",
-      "ref":"11-聊天貼圖回覆.md",
-      "format":"flex_general_card.py"
+      "agent": "",
+      "ref": "11-聊天貼圖回覆.md",
+      "format": "flex_general_card.py"
     },
     "12. 其他不屬於上面11個分類": {
-      "agent":"",
-      "ref":"12-其他不屬於上面11個分類.md",
-      "format":"flex_general_card.py"
+      "agent": "",
+      "ref": "12-其他不屬於上面11個分類.md",
+      "format": "flex_general_card.py"
     }
   }
 }

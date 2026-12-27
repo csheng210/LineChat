@@ -34,7 +34,7 @@ except Exception:  # pragma: no cover
 class TestApplyMinScoreRule(unittest.TestCase):
     def test_all_below_threshold_promotes_12(self):
         cls = [{"category": "6. 房間設施與房間備品與洗衣服務與打掃服務", "score": 65},
-               {"category": "2. 房間價格與優惠方案", "score": 40},
+               {"category": "2. 空房查詢與房間資訊價格", "score": 40},
                {"category": "12. 其他不屬於上面11個分類", "score": 10}]
         out = anl.apply_min_score_rule(cls, min_score=70)
         self.assertEqual(out[0]["category"], "12. 其他不屬於上面11個分類")
@@ -57,16 +57,16 @@ class TestApplyMinScoreRule(unittest.TestCase):
         self.assertEqual(out[0]["score"], 50)  # max(自身 50, 1~11 最高 50)
 
     def test_top_above_threshold_kept(self):
-        cls = [{"category": "1. 線上訂房與空房查詢與房間資訊", "score": 80},
+        cls = [{"category": "1. 線上訂房", "score": 80},
                {"category": "12. 其他不屬於上面11個分類", "score": 30}]
         out = anl.apply_min_score_rule(cls, min_score=70)
-        self.assertEqual(out[0]["category"], "1. 線上訂房與空房查詢與房間資訊")
+        self.assertEqual(out[0]["category"], "1. 線上訂房")
 
     def test_boundary_equal_threshold_kept(self):
-        cls = [{"category": "1. 線上訂房與空房查詢與房間資訊", "score": 70},
+        cls = [{"category": "1. 線上訂房", "score": 70},
                {"category": "12. 其他不屬於上面11個分類", "score": 30}]
         out = anl.apply_min_score_rule(cls, min_score=70)
-        self.assertEqual(out[0]["category"], "1. 線上訂房與空房查詢與房間資訊")
+        self.assertEqual(out[0]["category"], "1. 線上訂房")
 
     def test_missing_12_appends(self):
         cls = [{"category": "6. 房間設施與房間備品與洗衣服務與打掃服務", "score": 55}]

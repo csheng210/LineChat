@@ -94,7 +94,7 @@ LINE 截圖存 `logs/reply_suggest_*.png`。
 AI 直回客人(`DEBUG_SEND_ONLY_SPECIALUSER=OFF` 回覆所有客人;
 `=ON` 只回覆 `DEBUG_SEND_ONLY_USER_ID` 特殊使用者)時,
 訊息格式由 `maps.json` 分類的 `format` 子key 決定(例
-`"1. 線上訂房與空房查詢與房間資訊": {"agent": "room_agent", "ref": "...", "format": "flex_room_card.py"}`):
+`"1. 線上訂房": {"agent": "room_agent", "ref": "...", "format": "flex_room_card.py"}`):
 格式程式統一放在 `formats/` 目錄, 各自實作 `render(text, ...) -> LINE 訊息 dict`。
 算繪前統一經 `formats.clean_display_text` 清理: 模型雙重 escaping 的字面 \\n/\\t 符號
 轉真實換行/縮排、3+ 連續換行收斂為 2; 第二回 `normalize_suggest` 亦先清一次(reply/caveat)。

@@ -273,7 +273,7 @@ class TestFlush(unittest.TestCase):
         class AgentSuggest(FakeSuggest):
             def collect_references(self, classification, **kwargs):
                 refs = super().collect_references(classification, **kwargs)
-                refs.append({"category": "1. 線上訂房與空房查詢與房間資訊", "origin": "agent",
+                refs.append({"category": "1. 線上訂房", "origin": "agent",
                              "format": "flex_room_card.py", "text": report})
                 return refs
 
@@ -298,7 +298,7 @@ class TestFlush(unittest.TestCase):
         class AgentSuggest(FakeSuggest):
             def collect_references(self, classification, **kwargs):
                 refs = super().collect_references(classification, **kwargs)
-                refs.append({"category": "1. 線上訂房與空房查詢與房間資訊", "origin": "agent",
+                refs.append({"category": "1. 線上訂房", "origin": "agent",
                              "format": "flex_room_card.py", "text": report})
                 return refs
 
@@ -331,7 +331,7 @@ class TestFlush(unittest.TestCase):
         """maps.json 分類無 format 子key -> 預設通用卡片(flex_general_card.py)。"""
         class NoFormatSuggest(FakeSuggest):
             def collect_references(self, classification, **kwargs):
-                return [{"category": "2. 房間價格與優惠方案", "origin": "agent",
+                return [{"category": "2. 空房查詢與房間資訊價格", "origin": "agent",
                          "format": "", "text": "海景二人房 每晚 3,200"}]
 
         with mock.patch.object(config, "SUGGEST_FLEX_CARD", True):
@@ -606,3 +606,166 @@ class TestStep0StickerQuickReply(unittest.TestCase):
             self.assertEqual(s0["reply"], config.STICKER_SIMPLE_REPLY)
             self.assertEqual(s0["classification"][0]["category"], "11. 聊天貼圖回覆")
             self.assertEqual(s0["pending_question"], config.MEDIA_PENDING_LABEL)
+
+
+class TestConfirmCarryOver(unittest.TestCase):
+    """短確認語 + 最近訂單確認 -> 分類承接「1. 線上訂房」。"""
+
+    def _chat_file(self, tmp, last_sender, last_content):
+        p = Path(tmp) / "chat.json"
+        p.write_text(json.dumps({"messages": [
+            {"sender": "民宿方", "content": "## 訂單確認\n旅客:陳建聖 2027/6/1 七美海景四人房"},
+            {"sender": last_sender, "content": last_content},
+        ]}, ensure_ascii=False), encoding="utf-8")
+        return p
+
+    def test_pending_is_confirmation(self):
+        self.assertTrue(mrh._pending_is_confirmation("確定"))
+        self.assertTrue(mrh._pending_is_confirmation("確認, 没问题"))
+        # 延後語氣(確認卡片「我在想想」按鈕)也承接
+        self.assertTrue(mrh._pending_is_confirmation("線上訂房, 先取消, 我在想想"))
+        self.assertTrue(mrh._pending_is_confirmation("我在想想"))
+        self.assertFalse(mrh._pending_is_confirmation("我要訂房 5/1 雙人房"))
+        self.assertFalse(mrh._pending_is_confirmation(""))
+
+    def test_recent_order_confirmation_true(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = self._chat_file(tmp, "客人A", "確定")
+            self.assertTrue(mrh._recent_order_confirmation(p, "客人A"))
+
+    def test_recent_order_confirmation_defer_marker(self):
+        """狀態4 緩打回覆也算訂房流程中。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "chat.json"
+            p.write_text(json.dumps({"messages": [
+                {"sender": "民宿方", "content": "我先不安排訂購, 等你確認再跟我們說囉~ 謝謝"},
+                {"sender": "客人A", "content": "我在想想"},
+            ]}, ensure_ascii=False), encoding="utf-8")
+            self.assertTrue(mrh._recent_order_confirmation(p, "客人A"))
+
+    def test_recent_order_confirmation_false(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "chat.json"
+            p.write_text(json.dumps({"messages": [
+                {"sender": "民宿方", "content": "歡迎重複詢問房價"},
+                {"sender": "客人A", "content": "確定"},
+            ]}, ensure_ascii=False), encoding="utf-8")
+            self.assertFalse(mrh._recent_order_confirmation(p, "客人A"))
+
+
+class TestBookingKeywordGuard(unittest.TestCase):
+    """決定性關鍵字護欄: 含「線上訂房」字眼的 pending 一律歸第 1 類, 不依賴模型或上下文。"""
+
+    def _chat(self, tmp, hostel_content):
+        p = Path(tmp) / "chat.json"
+        p.write_text(json.dumps({"messages": [
+            {"sender": "民宿方", "content": hostel_content},
+            {"sender": "客人A", "content": "線上訂房, 先取消, 我在想想"},
+        ]}, ensure_ascii=False), encoding="utf-8")
+        return p
+
+    def test_force_reason_keyword_without_booking_context(self):
+        # 最近訊息沒有訂單確認卡片(例: 已被人工處理訊息蓋過)時, 關鍵字仍要命中
+        with tempfile.TemporaryDirectory() as tmp:
+            p = self._chat(tmp, "已轉為人工處理, 管理員會盡快回覆您")
+            reason = mrh._booking_force_reason("線上訂房, 先取消, 我在想想", p, "客人A")
+            self.assertIn("線上訂房", reason)
+
+    def test_force_reason_keyword_long_message(self):
+        # 關鍵字路徑不限長度(短確認語路徑才有 20 字上限)
+        with tempfile.TemporaryDirectory() as tmp:
+            p = self._chat(tmp, "歡迎詢問")
+            reason = mrh._booking_force_reason("請問線上訂房跟現場訂房有什麼差別", p, "客人A")
+            self.assertIn("線上訂房", reason)
+
+    def test_force_reason_short_phrase_needs_context(self):
+        # 無「線上訂房」字眼: 短延後語需要最近訊息在訂房流程中才觸發
+        with tempfile.TemporaryDirectory() as tmp:
+            p = self._chat(tmp, "歡迎重複詢問房價")
+            self.assertEqual(mrh._booking_force_reason("我在想想", p, "客人A"), "")
+
+    def test_force_reason_plain_message(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = self._chat(tmp, "訂單確認 旅客:A")
+            self.assertEqual(mrh._booking_force_reason("摩西分海幾點分海", p, "客人A"), "")
+
+    def test_ensure_inserts_when_missing(self):
+        cls = [{"category": "8. 訂單查詢與訂單變更與訂單取消", "score": 90}]
+        out = mrh._ensure_booking_category(cls, "test", "H", "P")
+        self.assertEqual(out[0]["category"], mrh._BOOKING_CATEGORY)
+        self.assertEqual(out[0]["score"], 90)
+        self.assertEqual(len(out), 2)
+
+    def test_ensure_raises_low_score_and_moves_top(self):
+        cat8 = {"category": "8. 訂單查詢與訂單變更與訂單取消", "score": 90}
+        cat1 = {"category": mrh._BOOKING_CATEGORY, "score": 30}
+        out = mrh._ensure_booking_category([cat8, cat1], "test", "H", "P")
+        self.assertIs(out[0], cat1)
+        self.assertEqual(cat1["score"], 90)
+
+    def test_ensure_moves_top_keeps_score(self):
+        cat8 = {"category": "8. 訂單查詢與訂單變更與訂單取消", "score": 85}
+        cat1 = {"category": mrh._BOOKING_CATEGORY, "score": 75}
+        out = mrh._ensure_booking_category([cat8, cat1], "test", "H", "P")
+        self.assertIs(out[0], cat1)
+        self.assertEqual(cat1["score"], 75)
+
+    def test_ensure_no_change_when_already_top(self):
+        cat1 = {"category": mrh._BOOKING_CATEGORY, "score": 85}
+        cat8 = {"category": "8. 訂單查詢與訂單變更與訂單取消", "score": 75}
+        out = mrh._ensure_booking_category([cat1, cat8], "test", "H", "P")
+        self.assertIs(out[0], cat1)
+        self.assertEqual(out[0]["score"], 85)
+        self.assertIs(out[1], cat8)
+
+    def test_recent_order_confirmation_rewrite_marker(self):
+        # 模型改寫的緩打回覆「先不安排下訂」也算訂房流程中
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "chat.json"
+            p.write_text(json.dumps({"messages": [
+                {"sender": "民宿方", "content": "我們先不安排下訂, 等您確認好再跟我們說"},
+                {"sender": "客人A", "content": "先取消"},
+            ]}, ensure_ascii=False), encoding="utf-8")
+            self.assertTrue(mrh._recent_order_confirmation(p, "客人A"))
+
+
+class TestBuildFlexBookingConfirm(unittest.TestCase):
+    """_build_flex: booking agent state=confirm 的 ref -> 訂單確認卡片(含 order)。"""
+
+    def test_order_passed_to_format(self):
+        refs = [{"category": "1. 線上訂房", "origin": "agent",
+                 "format": "flex_booking_confirm_card.py",
+                 "agent_state": "confirm",
+                 "text": "【訂單確認】\n請確認您的訂購資訊：\n旅客: 陳建聖",
+                 "order": {"guest_name": "陳建聖", "guest_phone": "0912345678",
+                           "rooms": [{"date": "2027-06-01",
+                                      "room_names": ["七美海景四人房"]}]}}]
+        msg = mrh._build_flex(refs, "陳建聖b", pending="確定",
+                              hotel="澎湖民宿藍海天晴", reply="請確認訂購資訊")
+        self.assertIsNotNone(msg)
+        self.assertEqual(msg["type"], "flex")
+        buttons = msg["contents"]["footer"]["contents"]
+        self.assertEqual([b["action"]["label"] for b in buttons], ["確認訂單", "我在想想"])
+
+
+class TestBookingDeferOverride(unittest.TestCase):
+    """狀態4(defer): 建議回覆直接用 agent 定稿文字, 不被第二回模型改寫。"""
+
+    def test_override_with_defer_ref(self):
+        refs = [{"origin": "agent", "agent_state": "defer",
+                 "text": "我先不安排訂購, 等你確認再跟我們說囉~ 謝謝"}]
+        result = {"reply": "已幫您取消, 不會有任何費用", "basis": ["x"]}
+        out = mrh._booking_defer_override(result, refs)
+        self.assertEqual(out["reply"], "我先不安排訂購, 等你確認再跟我們說囉~ 謝謝")
+        self.assertIn("booking defer: 建議回覆用 agent 定稿文字", out["basis"])
+        self.assertEqual(result["reply"], "已幫您取消, 不會有任何費用")
+
+    def test_no_defer_ref_untouched(self):
+        refs = [{"origin": "agent", "agent_state": "confirm", "text": "【訂單確認】"}]
+        result = {"reply": "abc"}
+        self.assertIs(mrh._booking_defer_override(result, refs), result)
+
+    def test_defer_ref_empty_text_untouched(self):
+        refs = [{"origin": "agent", "agent_state": "defer", "text": ""}]
+        result = {"reply": "abc"}
+        self.assertIs(mrh._booking_defer_override(result, refs), result)

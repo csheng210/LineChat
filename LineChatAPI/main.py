@@ -38,6 +38,11 @@ class OrderReportRequest(BaseModel):
     fallback: bool = Field(False, description="True 時跳過 LLM, 只用規則解析+工具查詢")
 
 
+class BookingReportRequest(BaseModel):
+    prompt: str = Field(..., description="訂房提示詞(客人待答問題/對話摘要)")
+    chat_text: str = Field("", description="整段聊天紀錄(優先用來抽訂房欄位與確認性)")
+    fallback: bool = Field(False, description="True 時跳過 LLM 抽取, 只用規則式備援")
+
 class OrderRawRequest(BaseModel):
     cpid: str = Field("1,2,105", description="公司編號, 可逗號串接; 空則用預設")
     dtfrom: str = Field(..., description="開始日期 YYYY-MM-DD")
@@ -115,6 +120,13 @@ def companies_raw(req: CompanyRawRequest):
 @app.post("/api/room/report")
 def room_report(req: OrderReportRequest):
     return {"report": upenghu_lib.room_report(req.prompt, req.fallback)}
+
+
+@app.post("/api/room/booking")
+def room_booking(req: BookingReportRequest):
+    d = upenghu_lib.room_booking_detail(req.prompt, req.chat_text, req.fallback)
+    return {"report": d.get("report", ""), "state": d.get("state", ""),
+            "order": d.get("order") or {}}
 
 
 # ---- 同步(經 Kafka): 觸發 events-line-sync / 讀取最後同步時間 ----

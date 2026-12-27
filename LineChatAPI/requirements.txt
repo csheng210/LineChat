@@ -5,3 +5,4 @@ langchain-core>=1.0
 langchain-openai>=1.0
 requests
 kafka-python-ng>=2.2
+langgraph>=1.0

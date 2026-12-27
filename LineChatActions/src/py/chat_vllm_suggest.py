@@ -246,13 +246,15 @@ def build_agent_prompt(category, pending_question, summary):
     return "\n".join(parts).strip()
 
 
-def call_agent(url, prompt, timeout=DEFAULT_AGENT_TIMEOUT):
-    """POST {prompt, fallback:false} 到 agent service, 回傳 (文字, 錯誤)。
+def call_agent_data(url, prompt, timeout=DEFAULT_AGENT_TIMEOUT, chat_text=None):
+    """同 call_agent, 但回傳 (文字, 錯誤, JSON字典或None)。
 
-    回應若是 JSON 字典, 依序取 report|answer|text|reply|result|content|output;
-    若是純文字或無法解析則直接使用原始文字。失敗回 (None, 錯誤說明)。
+    訂房 agent 等回應帶結構欄位(state/order)的用它; 失敗回 (None, 錯誤, None)。
     """
-    payload = json.dumps({"prompt": prompt, "fallback": False}).encode("utf-8")
+    body = {"prompt": prompt, "fallback": False}
+    if chat_text:
+        body["chat_text"] = str(chat_text)  # 訂房等需要對話背景的 agent 用
+    payload = json.dumps(body, ensure_ascii=False).encode("utf-8")
     req = urllib.request.Request(
         url, data=payload, method="POST",
         headers={"Content-Type": "application/json", "Accept": "application/json"},
@@ -266,9 +268,9 @@ def call_agent(url, prompt, timeout=DEFAULT_AGENT_TIMEOUT):
             detail = exc.read().decode("utf-8", "replace")[:300]
         except Exception:
             pass
-        return None, "agent HTTP " + str(exc.code) + (" " + detail if detail else "")
+        return None, "agent HTTP " + str(exc.code) + (" " + detail if detail else ""), None
     except Exception as exc:  # URLError / timeout / 其他
-        return None, "agent 呼叫失敗: " + str(exc)
+        return None, "agent 呼叫失敗: " + str(exc), None
     text = ""
     try:
         data = json.loads(raw)
@@ -286,7 +288,18 @@ def call_agent(url, prompt, timeout=DEFAULT_AGENT_TIMEOUT):
         text = data.strip()
     else:
         text = raw.strip()
-    return text, None
+    return text, None, (data if isinstance(data, dict) else None)
+
+
+def call_agent(url, prompt, timeout=DEFAULT_AGENT_TIMEOUT, chat_text=None):
+    """POST {prompt, fallback:false} 到 agent service, 回傳 (文字, 錯誤)。
+    chat_text 不空時一併帶入 payload(訂房 agent 用整段對話抽欄位/判確認)。
+
+    回應若是 JSON 字典, 依序取 report|answer|text|reply|result|content|output;
+    若是純文字或無法解析則直接使用原始文字。失敗回 (None, 錯誤說明)。
+    """
+    text, err, _data = call_agent_data(url, prompt, timeout=timeout, chat_text=chat_text)
+    return text, err
 
 
 def collect_references(classification, rag_dir=DEFAULT_RAG_DIR, max_refs=3,
@@ -326,9 +339,25 @@ def collect_references(classification, rag_dir=DEFAULT_RAG_DIR, max_refs=3,
             url = resolve_agent_url(agent_name, rag_dir)
             if url:
                 prompt = build_agent_prompt(cat, pending_question, summary)
-                text, err = call_agent(url, prompt, timeout=agent_timeout)
+                is_booking = "booking" in agent_name.lower()
+                if is_booking:
+                    # booking agent 需要整段對話(抽欄位+確認性判定), 且要結構欄位
+                    text, err, adata = call_agent_data(
+                        url, prompt, timeout=agent_timeout, chat_text=chat_text)
+                else:
+                    text, err, adata = call_agent_data(
+                        url, prompt, timeout=agent_timeout)
                 if text:
                     rec["origin"] = "agent"
+                    if isinstance(adata, dict):
+                        st = str(adata.get("state") or "").strip()
+                        if st:
+                            rec["agent_state"] = st
+                        if isinstance(adata.get("order"), dict):
+                            rec["order"] = adata["order"]
+                        if st == "confirm":
+                            # 訂單確認 -> 專屬確認卡片(確認/取消按鈕)
+                            rec["format"] = "flex_booking_confirm_card.py"
                     if len(text) > max_chars:
                         rec["text"] = text[:max_chars] + "\n...(內容過長, 已截斷)"
                         rec["note"] = "來自 agent " + url + ", 原 " + str(len(text)) + " 字, 已截斷"

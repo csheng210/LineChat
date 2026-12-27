@@ -212,6 +212,115 @@ def _step0_sticker_simple_reply(chat_path, person):
         return None
 
 
+_CONFIRM_REPLY_WORDS = ("確定", "確認", "沒問題", "没问题", "好", "OK", "ok",
+                        "是的", "對", "可以", "訂下去", "下訂")
+# 延後語氣(與 room_booking_agent._DEFER_WORDS 同方向): 確認卡片「我在想想」按鈕
+# 送出的 "線上訂房, 先取消, 我在想想" 也要承接分類, 否則第一回常判已結案+空分類。
+_DEFER_REPLY_WORDS = ("我在想想", "再想想", "想想", "先取消", "考慮", "考虑",
+                      "先不要", "先不用", "暫時不", "暂时不", "再說", "再说")
+_BOOKING_CATEGORY = "1. 線上訂房"
+
+
+def _pending_is_confirmation(pending) -> bool:
+    """pending 是否為短確認/延後語(確定/確認/好... 或 我在想想/先取消...)。
+
+    这两種都是訂房對話中的短回應: 確認 -> 狀態3; 延後 -> 狀態4;
+    第一回分類模型常把它們判成「已結案+空分類」, 靠本護欄承接回第 1 類。
+    """
+    s = str(pending or "").strip()
+    if not s or len(s) > 20:
+        return False
+    if any(k in s for k in _CONFIRM_REPLY_WORDS):
+        return True
+    return any(k in s for k in _DEFER_REPLY_WORDS)
+
+
+# 訂房流程進行中的民宿方訊息特徵: 訂單確認卡片(狀態2) / 緩打回覆(狀態4, 含模型改寫「先不安排下訂」)。
+_BOOKING_CONTEXT_MARKERS = ("訂單確認", "先不安排訂購", "先不安排下訂")
+
+
+def _recent_order_confirmation(chat_path, person) -> bool:
+    """歷史檔最近一則民宿方訊息是否仍在訂房流程中(訂單確認卡片/緩打回覆)。"""
+    try:
+        data = json.loads(Path(chat_path).read_text(encoding="utf-8"))
+        msgs = data.get("messages") if isinstance(data, dict) else data
+        if not isinstance(msgs, list):
+            return False
+        for m in reversed(msgs[-8:]):
+            if not isinstance(m, dict):
+                continue
+            if str(m.get("sender") or "").strip() == str(person or "").strip():
+                continue
+            content = str(m.get("content") or "")
+            return any(k in content for k in _BOOKING_CONTEXT_MARKERS)
+    except Exception:
+        pass
+    return False
+
+
+# 決定性關鍵字: 確認卡片按鈕的固定文字("線上訂房, 我確認訂購" / "線上訂房, 先取消,
+# 我在想想")與任何含「線上訂房」字眼的訊息一律歸第 1 類。模型對這類短文字的分類
+# 很不穩定(第 1 類 / 第 8 類之間搖擺, 實測同一句分數 30~90 跳動), 關鍵字護欄直接
+# 釘住分類, 不依賴模型判斷或最近訊息上下文。
+_BOOKING_KEYWORD = "線上訂房"
+
+
+def _booking_force_reason(pending, chat_path, person) -> str:
+    """回傳觸發訂房分類護欄的原因; 空字串代表不觸發。
+
+    兩條路徑:
+    1) pending 含「線上訂房」字眼 -> 一律第 1 類(決定性關鍵字, 不限長度);
+    2) pending 是短確認/延後語, 且最近一則民宿方訊息仍在訂房流程中
+       (訂單確認卡片/緩打回覆) -> 承接第 1 類。
+    """
+    if _BOOKING_KEYWORD in str(pending or ""):
+        return "pending 含'線上訂房'"
+    if _pending_is_confirmation(pending) and _recent_order_confirmation(chat_path, person):
+        return "短確認/延後語+最近訂單確認"
+    return ""
+
+
+def _ensure_booking_category(classification, reason, hotel, person):
+    """確保分類含「1. 線上訂房」並排最前; 分數低於 60 時抬高至 90。"""
+    out = [c for c in (classification or []) if isinstance(c, dict)]
+    have = next((c for c in out
+                 if str(c.get("category") or "").strip() == _BOOKING_CATEGORY), None)
+    if have is None:
+        out.insert(0, {"category": _BOOKING_CATEGORY, "score": 90})
+        print(f"[reply-suggest] {hotel}/{person} {reason} -> 分類補入「{_BOOKING_CATEGORY}」(90) 並排最前")
+        return out
+    changed = False
+    if (have.get("score") or 0) < 60:
+        have["score"] = 90
+        changed = True
+    for i, c in enumerate(out):
+        if c is have and i != 0:
+            out.pop(i)
+            out.insert(0, have)
+            changed = True
+            break
+    if changed:
+        print(f"[reply-suggest] {hotel}/{person} {reason} -> 「{_BOOKING_CATEGORY}」移到分類最前(分數 {have.get('score')})")
+    return out
+
+
+def _booking_defer_override(result, refs):
+    """狀態4(defer): agent 的緩打文字是定稿, 第二回模型常改寫成「已幫您取消」
+    等語意(實際只是暫緩、沒有取消)。defer 時直接用 agent report 當建議回覆。"""
+    for r in refs or []:
+        if isinstance(r, dict) and r.get("agent_state") == "defer":
+            text = str(r.get("text") or "").strip()
+            if text:
+                out = dict(result or {})
+                out["reply"] = text
+                basis = list(out.get("basis") or [])
+                basis.append("booking defer: 建議回覆用 agent 定稿文字")
+                out["basis"] = basis
+                print("[reply-suggest] booking defer -> 建議回覆改用 agent 定稿文字")
+                return out
+    return result
+
+
 def _pending_is_last_msg(chat_path, person, pending):
     """歷史檔最後一則訊息是否就是客人這則 pending(sender==person 且內容相同)。"""
     try:
@@ -282,6 +391,14 @@ def _two_round_suggest(mod, anlz, hotel, person, content, *, chat_dir, rag_dir, 
             pending = analysis.get("pending_question") or ""
     else:
         print(f"[reply-suggest] {hotel}/{person} 第一回跳過(分類模組或分類檔缺: {cls_path}), 以空分類繼續")
+    # 護欄: 含「線上訂房」字眼的訊息(確認卡片按鈕固定文字等)決定性歸第 1 類;
+    # 短確認/延後語(確定/確認/好... / 我在想想/先取消...)且最近一則民宿方訊息仍在
+    # 訂房流程中也承接第 1 類。確保 refs 帶進 room_booking_agent(確認 -> 狀態3;
+    # 延後 -> 狀態4), 避免第一回不穩定的判斷(第 8 類卡最多、第 1 類被壓到
+    # min_score 以下)誤走人工處理或漏掉 booking agent。
+    force_reason = _booking_force_reason(pending, chat_path, person)
+    if force_reason:
+        classification = _ensure_booking_category(classification, force_reason, hotel, person)
     # 已結案/未結案切段: 第一回模型標 open_start_index -> 切段 -> 第二回標權重
     # (IGNORE_CLOSED_CHAT=TRUE 只送未結案段; 切段失敗降級用完整紀錄)。
     chat_text_override = None
@@ -301,6 +418,7 @@ def _two_round_suggest(mod, anlz, hotel, person, content, *, chat_dir, rag_dir, 
         classification, rag_dir=rag_dir,
         pending_question=pending,
         summary=(analysis or {}).get("summary"),
+        chat_text=chat_text_override,  # booking agent 需要整段對話
     )
     # 第二回: 分類 + 分類內容 + 待回覆問題 -> 建議回覆
     result, _text, _usage = mod.suggest_reply(
@@ -312,6 +430,8 @@ def _two_round_suggest(mod, anlz, hotel, person, content, *, chat_dir, rag_dir, 
         chat_text=chat_text_override,
         save_debug=True,
     )
+    # 狀態4(defer): 模型改寫會失真(例「已幫您取消」), 直接用 agent 定稿文字
+    result = _booking_defer_override(result, refs)
     return result, classification, pending, refs
 
 
@@ -404,6 +524,9 @@ def _build_flex(refs, guest_name: str, pending: str = "", hotel: str = "",
                    checkin=checkin, checkout=checkout,
                    hotel_name=hotel,
                    contact_urls=config.FLEX_CONTACT_URLS)
+    # 訂單確認卡片: 把 agent 的結構化訂單資料傳給 format(其他 format 不收此 kwarg)
+    if fmt == "flex_booking_confirm_card.py" and isinstance(r.get("order"), dict):
+        rkwargs["order"] = r["order"]
     msg = formats.render(fmt, text, **rkwargs)
     # 專屬格式算繪失敗(例參考文檔段結構改了認不出來) -> 降級通用卡片, 不再退純文字。
     if not msg and fmt != "flex_general_card.py":

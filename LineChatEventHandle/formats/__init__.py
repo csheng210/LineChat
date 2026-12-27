@@ -1,6 +1,6 @@
 """formats/ - 由 maps.json 分類的 format 子key 選用的 LINE 訊息格式程式。
 
-maps.json 範例: "1. 線上訂房與空房查詢與房間資訊": {"agent": "room_agent", "ref": "...", "format": "flex_room_card.py"}。
+maps.json 範例: "1. 線上訂房": {"agent": "room_agent", "ref": "...", "format": "flex_room_card.py"}。
 MessageReceviedHandler 把參考內容(text)交給本目錄對應模組的 render(),
 得到 LINE 訊息 dict(例 {"type": "flex", "altText": ..., "contents": ...});
 無 format 或算繪失敗回 None, 呼叫端降級純文字。

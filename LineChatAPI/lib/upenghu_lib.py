@@ -50,3 +50,19 @@ def room_report(prompt: str, fallback: bool = False) -> str:
     from uPenghu_mgr.agents import room_agent
 
     return room_agent.run(prompt, force_fallback=fallback)
+
+
+def room_booking_report(prompt: str, chat_text: str = "", fallback: bool = False) -> str:
+    """線上訂房 State Machine agent; chat_text 為整段聊天紀錄(可選),
+    fallback=True 跳過 LLM 抽取(規則式)。"""
+    from uPenghu_mgr.agents import room_booking_agent
+
+    return room_booking_agent.run(prompt, chat_text=chat_text, force_fallback=fallback)
+
+
+def room_booking_detail(prompt: str, chat_text: str = "", fallback: bool = False) -> dict:
+    """線上訂房 agent 明細: {"state": missing|confirm|book, "report", "order"}。"""
+    from uPenghu_mgr.agents import room_booking_agent
+
+    return room_booking_agent.run_detail(prompt, chat_text=chat_text,
+                                         force_fallback=fallback)
