@@ -246,14 +246,18 @@ def build_agent_prompt(category, pending_question, summary):
     return "\n".join(parts).strip()
 
 
-def call_agent_data(url, prompt, timeout=DEFAULT_AGENT_TIMEOUT, chat_text=None):
+def call_agent_data(url, prompt, timeout=DEFAULT_AGENT_TIMEOUT, chat_text=None,
+                    question=None):
     """同 call_agent, 但回傳 (文字, 錯誤, JSON字典或None)。
 
     訂房 agent 等回應帶結構欄位(state/order)的用它; 失敗回 (None, 錯誤, None)。
+    question: 客人最新提問(空房/房間資訊 agent 的抽取錨點)。
     """
     body = {"prompt": prompt, "fallback": False}
     if chat_text:
         body["chat_text"] = str(chat_text)  # 訂房等需要對話背景的 agent 用
+    if question:
+        body["question"] = str(question)  # 最新提問錨點(重置舊日期/民宿、意圖判定)
     payload = json.dumps(body, ensure_ascii=False).encode("utf-8")
     req = urllib.request.Request(
         url, data=payload, method="POST",
@@ -339,11 +343,16 @@ def collect_references(classification, rag_dir=DEFAULT_RAG_DIR, max_refs=3,
             url = resolve_agent_url(agent_name, rag_dir)
             if url:
                 prompt = build_agent_prompt(cat, pending_question, summary)
-                is_booking = "booking" in agent_name.lower()
-                if is_booking:
-                    # booking agent 需要整段對話(抽欄位+確認性判定), 且要結構欄位
+                _aname = agent_name.lower()
+                # 結構化 agent(booking / query_info)需要整段對話(抽欄位+狀態判定), 且要結構欄位
+                is_structured = "booking" in _aname or "query_info" in _aname
+                if is_structured:
+                    # query_info  additionally 帶最新提問(抽取錨點: 「有哪些民宿可選」
+                    # 重置舊日期/民宿、空房意圖判定), booking 不需要。
+                    _q = pending_question if "query_info" in _aname else None
                     text, err, adata = call_agent_data(
-                        url, prompt, timeout=agent_timeout, chat_text=chat_text)
+                        url, prompt, timeout=agent_timeout, chat_text=chat_text,
+                        question=_q)
                 else:
                     text, err, adata = call_agent_data(
                         url, prompt, timeout=agent_timeout)
@@ -358,6 +367,32 @@ def collect_references(classification, rag_dir=DEFAULT_RAG_DIR, max_refs=3,
                         if st == "confirm":
                             # 訂單確認 -> 專屬確認卡片(確認/取消按鈕)
                             rec["format"] = "flex_booking_confirm_card.py"
+                        if isinstance(adata.get("rooms"), list):
+                            rec["rooms"] = adata["rooms"]
+                        if isinstance(adata.get("room_photos"), list):
+                            rec["room_photos"] = adata["room_photos"]
+                        if isinstance(adata.get("room_name"), str):
+                            rec["room_name"] = adata["room_name"]
+                        if str(adata.get("detail_url") or "").strip():
+                            rec["detail_url"] = str(adata["detail_url"]).strip()
+                        for _k, _rk in (("gallery_url", "gallery_url"),
+                                        ("ask_kind", "ask_kind"),
+                                        ("note", "rooms_note")):
+                            _v = str(adata.get(_k) or "").strip()
+                            if _v:
+                                rec[_rk] = _v
+                        if "query_info" in _aname:
+                            # 空房/房間資訊 agent 狀態: ask_hotel -> 民宿選擇卡;
+                            # rooms -> 房間輪播卡; vacancy 有 Gallery 房間資料 ->
+                            # 房間輪播卡(前九間+更多房間資訊), 無則沿用通用卡(空房摘要)
+                            if st == "ask_hotel":
+                                rec["format"] = "flex_hotel_choice_card.py"
+                            elif st == "rooms" and rec.get("room_photos"):
+                                # 有房型名且抓到詳情頁照片 -> 多卡片左右翻轉照片卡
+                                rec["format"] = "flex_room_photos_card.py"
+                            elif st == "rooms" or (
+                                    st == "vacancy" and rec.get("rooms")):
+                                rec["format"] = "flex_room_info_card.py"
                     if len(text) > max_chars:
                         rec["text"] = text[:max_chars] + "\n...(內容過長, 已截斷)"
                         rec["note"] = "來自 agent " + url + ", 原 " + str(len(text)) + " 字, 已截斷"

@@ -1,0 +1,180 @@
+{
+  "type": "flex",
+  "altText": "建聖 馬公海景四人房 照片",
+  "contents": {
+    "type": "carousel",
+    "contents": [
+      {
+        "type": "bubble",
+        "header": {
+          "type": "box",
+          "layout": "vertical",
+          "spacing": "sm",
+          "backgroundColor": "#1a7f6b",
+          "paddingAll": "12px",
+          "contents": [
+            {
+              "type": "text",
+              "text": "AI客服回覆",
+              "size": "md",
+              "weight": "bold",
+              "color": "#ffffff"
+            },
+            {
+              "type": "text",
+              "text": "馬公海景四人房 房間照片 1/3",
+              "size": "sm",
+              "wrap": true,
+              "color": "#e8f5f1"
+            }
+          ]
+        },
+        "body": {
+          "type": "box",
+          "layout": "vertical",
+          "spacing": "sm",
+          "paddingAll": "0px",
+          "contents": [
+            {
+              "type": "image",
+              "url": "https://www.summer-blue.com/Resources/catalog_demo/D81_4029-sea.jpg",
+              "size": "full",
+              "aspectRatio": "20:13",
+              "aspectMode": "cover"
+            }
+          ]
+        },
+        "footer": {
+          "type": "box",
+          "layout": "vertical",
+          "spacing": "sm",
+          "contents": [
+            {
+              "type": "button",
+              "style": "primary",
+              "action": {
+                "type": "uri",
+                "label": "查看房間詳情",
+                "uri": "https://www.summer-blue.com/product/item/?pdid=1"
+              }
+            }
+          ]
+        }
+      },
+      {
+        "type": "bubble",
+        "header": {
+          "type": "box",
+          "layout": "vertical",
+          "spacing": "sm",
+          "backgroundColor": "#1a7f6b",
+          "paddingAll": "12px",
+          "contents": [
+            {
+              "type": "text",
+              "text": "AI客服回覆",
+              "size": "md",
+              "weight": "bold",
+              "color": "#ffffff"
+            },
+            {
+              "type": "text",
+              "text": "馬公海景四人房 房間照片 2/3",
+              "size": "sm",
+              "wrap": true,
+              "color": "#e8f5f1"
+            }
+          ]
+        },
+        "body": {
+          "type": "box",
+          "layout": "vertical",
+          "spacing": "sm",
+          "paddingAll": "0px",
+          "contents": [
+            {
+              "type": "image",
+              "url": "https://www.summer-blue.com/Resources/catalog_demo/D81_4025-sea.jpg",
+              "size": "full",
+              "aspectRatio": "20:13",
+              "aspectMode": "cover"
+            }
+          ]
+        },
+        "footer": {
+          "type": "box",
+          "layout": "vertical",
+          "spacing": "sm",
+          "contents": [
+            {
+              "type": "button",
+              "style": "primary",
+              "action": {
+                "type": "uri",
+                "label": "查看房間詳情",
+                "uri": "https://www.summer-blue.com/product/item/?pdid=1"
+              }
+            }
+          ]
+        }
+      },
+      {
+        "type": "bubble",
+        "header": {
+          "type": "box",
+          "layout": "vertical",
+          "spacing": "sm",
+          "backgroundColor": "#1a7f6b",
+          "paddingAll": "12px",
+          "contents": [
+            {
+              "type": "text",
+              "text": "AI客服回覆",
+              "size": "md",
+              "weight": "bold",
+              "color": "#ffffff"
+            },
+            {
+              "type": "text",
+              "text": "馬公海景四人房 房間照片 3/3",
+              "size": "sm",
+              "wrap": true,
+              "color": "#e8f5f1"
+            }
+          ]
+        },
+        "body": {
+          "type": "box",
+          "layout": "vertical",
+          "spacing": "sm",
+          "paddingAll": "0px",
+          "contents": [
+            {
+              "type": "image",
+              "url": "https://www.summer-blue.com/Resources/catalog_demo/D81_4024-sea.jpg",
+              "size": "full",
+              "aspectRatio": "20:13",
+              "aspectMode": "cover"
+            }
+          ]
+        },
+        "footer": {
+          "type": "box",
+          "layout": "vertical",
+          "spacing": "sm",
+          "contents": [
+            {
+              "type": "button",
+              "style": "primary",
+              "action": {
+                "type": "uri",
+                "label": "查看房間詳情",
+                "uri": "https://www.summer-blue.com/product/item/?pdid=1"
+              }
+            }
+          ]
+        }
+      }
+    ]
+  }
+}

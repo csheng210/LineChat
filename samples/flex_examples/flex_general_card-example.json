@@ -1,0 +1,60 @@
+{
+  "type": "flex",
+  "altText": "建聖 AI客服回覆",
+  "contents": {
+    "type": "bubble",
+    "header": {
+      "type": "box",
+      "layout": "vertical",
+      "spacing": "sm",
+      "backgroundColor": "#1a7f6b",
+      "paddingAll": "12px",
+      "contents": [
+        {
+          "type": "text",
+          "text": "AI客服回覆",
+          "size": "md",
+          "weight": "bold",
+          "color": "#ffffff"
+        },
+        {
+          "type": "text",
+          "text": "建聖",
+          "size": "xs",
+          "color": "#ffffffcc"
+        }
+      ]
+    },
+    "body": {
+      "type": "box",
+      "layout": "vertical",
+      "spacing": "sm",
+      "paddingAll": "12px",
+      "contents": [
+        {
+          "type": "text",
+          "text": "建聖您好！以下是藍海風晴的空房與價格整理：\n四人房 NT$2,500/晚、二人房 NT$1,700/晚，目前房況充裕。\n確認好房型後隨時可以幫您訂房！",
+          "size": "lg",
+          "wrap": true,
+          "color": "#333333"
+        }
+      ]
+    },
+    "footer": {
+      "type": "box",
+      "layout": "vertical",
+      "spacing": "sm",
+      "contents": [
+        {
+          "type": "button",
+          "style": "primary",
+          "action": {
+            "type": "message",
+            "label": "聯絡我們",
+            "text": "聯絡我們"
+          }
+        }
+      ]
+    }
+  }
+}

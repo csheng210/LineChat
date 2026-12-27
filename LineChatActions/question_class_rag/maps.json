@@ -8,7 +8,7 @@
       "format": "flex_general_card.py"
     },
     "2. 空房查詢與房間資訊價格": {
-      "agent": "",
+      "agent": "room_query_info_agent",
       "ref": "02-空房查詢與房間資訊價格.md",
       "format": "flex_general_card.py"
     },

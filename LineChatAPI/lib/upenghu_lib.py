@@ -66,3 +66,25 @@ def room_booking_detail(prompt: str, chat_text: str = "", fallback: bool = False
 
     return room_booking_agent.run_detail(prompt, chat_text=chat_text,
                                          force_fallback=fallback)
+
+
+
+def room_query_info_report(prompt: str, chat_text: str = "", question: str = "",
+                           fallback: bool = False) -> str:
+    """空房查詢與房間資訊 State Machine agent; chat_text 為整段聊天紀錄(可選),
+    question 為客人最新提問(抽取錨點), fallback=True 跳過 LLM 抽取(規則式)。"""
+    from uPenghu_mgr.agents import room_query_info_agent
+
+    return room_query_info_agent.run(prompt, chat_text=chat_text, question=question,
+                                     force_fallback=fallback)
+
+
+def room_query_info_detail(prompt: str, chat_text: str = "", question: str = "",
+                           fallback: bool = False) -> dict:
+    """空房/房間資訊 agent 明細: {"state": vacancy|rooms|ask_hotel, "report",
+    "rooms", "gallery_url", "ask_kind", "note", ...}。"""
+    from uPenghu_mgr.agents import room_query_info_agent
+
+    return room_query_info_agent.run_detail(prompt, chat_text=chat_text,
+                                            question=question,
+                                            force_fallback=fallback)

@@ -1,0 +1,162 @@
+{
+  "type": "flex",
+  "altText": "請問你想查詢哪一家民宿呢?",
+  "contents": {
+    "type": "carousel",
+    "contents": [
+      {
+        "type": "bubble",
+        "hero": {
+          "type": "image",
+          "url": "https://www.summer-blue.com/images/%E8%97%8D%E6%B5%B7%E9%A2%A8%E6%99%B4-outlook%2Cw1400.jpg",
+          "size": "full",
+          "aspectRatio": "20:13",
+          "aspectMode": "cover"
+        },
+        "header": {
+          "type": "box",
+          "layout": "vertical",
+          "spacing": "sm",
+          "backgroundColor": "#2e86de",
+          "paddingAll": "12px",
+          "contents": [
+            {
+              "type": "text",
+              "text": "藍海風晴",
+              "size": "md",
+              "weight": "bold",
+              "color": "#ffffff",
+              "wrap": true
+            },
+            {
+              "type": "text",
+              "text": "請問你想查詢哪一家民宿呢?",
+              "size": "xs",
+              "color": "#ffffffcc",
+              "wrap": true
+            }
+          ]
+        },
+        "footer": {
+          "type": "box",
+          "layout": "vertical",
+          "spacing": "sm",
+          "contents": [
+            {
+              "type": "button",
+              "style": "secondary",
+              "color": "#2e86de",
+              "action": {
+                "type": "message",
+                "label": "查詢藍海風晴空房",
+                "text": "查詢藍海風晴空房"
+              }
+            }
+          ]
+        }
+      },
+      {
+        "type": "bubble",
+        "hero": {
+          "type": "image",
+          "url": "https://www.skysunnybnb.com/images/%E8%97%8D%E6%B5%B7%E5%A4%A9%E6%99%B4-outlook%2Cw1400.jpg",
+          "size": "full",
+          "aspectRatio": "20:13",
+          "aspectMode": "cover"
+        },
+        "header": {
+          "type": "box",
+          "layout": "vertical",
+          "spacing": "sm",
+          "backgroundColor": "#1a7f6b",
+          "paddingAll": "12px",
+          "contents": [
+            {
+              "type": "text",
+              "text": "藍海天晴",
+              "size": "md",
+              "weight": "bold",
+              "color": "#ffffff",
+              "wrap": true
+            },
+            {
+              "type": "text",
+              "text": "請問你想查詢哪一家民宿呢?",
+              "size": "xs",
+              "color": "#ffffffcc",
+              "wrap": true
+            }
+          ]
+        },
+        "footer": {
+          "type": "box",
+          "layout": "vertical",
+          "spacing": "sm",
+          "contents": [
+            {
+              "type": "button",
+              "style": "secondary",
+              "color": "#1a7f6b",
+              "action": {
+                "type": "message",
+                "label": "查詢藍海天晴空房",
+                "text": "查詢藍海天晴空房"
+              }
+            }
+          ]
+        }
+      },
+      {
+        "type": "bubble",
+        "hero": {
+          "type": "image",
+          "url": "https://www.summer-blue.com/images/%E9%A3%9B%E6%A8%82%E7%B1%B3-outlook%2Cw1400.jpg",
+          "size": "full",
+          "aspectRatio": "20:13",
+          "aspectMode": "cover"
+        },
+        "header": {
+          "type": "box",
+          "layout": "vertical",
+          "spacing": "sm",
+          "backgroundColor": "#e67e22",
+          "paddingAll": "12px",
+          "contents": [
+            {
+              "type": "text",
+              "text": "飛樂米",
+              "size": "md",
+              "weight": "bold",
+              "color": "#ffffff",
+              "wrap": true
+            },
+            {
+              "type": "text",
+              "text": "請問你想查詢哪一家民宿呢?",
+              "size": "xs",
+              "color": "#ffffffcc",
+              "wrap": true
+            }
+          ]
+        },
+        "footer": {
+          "type": "box",
+          "layout": "vertical",
+          "spacing": "sm",
+          "contents": [
+            {
+              "type": "button",
+              "style": "secondary",
+              "color": "#e67e22",
+              "action": {
+                "type": "message",
+                "label": "查詢飛樂米空房",
+                "text": "查詢飛樂米空房"
+              }
+            }
+          ]
+        }
+      }
+    ]
+  }
+}

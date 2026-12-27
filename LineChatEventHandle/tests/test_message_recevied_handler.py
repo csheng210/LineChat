@@ -769,3 +769,57 @@ class TestBookingDeferOverride(unittest.TestCase):
         refs = [{"origin": "agent", "agent_state": "defer", "text": ""}]
         result = {"reply": "abc"}
         self.assertIs(mrh._booking_defer_override(result, refs), result)
+
+
+class TestQueryInfoGuard(unittest.TestCase):
+    """第 2 類護欄: 民宿選擇卡按鈕文字/民宿名+空房關鍵字 釘住第 2 類。"""
+
+    def _chat(self, tmp, hostel_content):
+        p = Path(tmp) / "chat.json"
+        p.write_text(json.dumps({"messages": [
+            {"sender": "民宿方", "content": hostel_content},
+            {"sender": "客人A", "content": "藍海天晴"},
+        ]}, ensure_ascii=False), encoding="utf-8")
+        return p
+
+    def test_button_text_vacancy(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = self._chat(tmp, "歡迎詢問")
+            reason = mrh._query_info_force_reason("查詢藍海天晴空房", p, "客人A")
+            self.assertIn("藍海天晴", reason)
+
+    def test_button_text_rooms(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = self._chat(tmp, "歡迎詢問")
+            reason = mrh._query_info_force_reason("看飛樂米房間資訊", p, "客人A")
+            self.assertIn("飛樂米", reason)
+
+    def test_short_hotel_name_with_choice_context(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = self._chat(tmp, "請問你想查詢哪一家民宿呢? 請選擇以下民宿")
+            reason = mrh._query_info_force_reason("藍海天晴", p, "客人A")
+            self.assertIn("藍海天晴", reason)
+
+    def test_short_hotel_name_without_context(self):
+        # 沒有民宿選擇脈絡: 純民宿名不觸發(可能是問位置等其他問題)
+        with tempfile.TemporaryDirectory() as tmp:
+            p = self._chat(tmp, "歡迎重複詢問")
+            self.assertEqual(mrh._query_info_force_reason("藍海天晴", p, "客人A"), "")
+
+    def test_hotel_name_other_topic(self):
+        # 民宿名+非空房/房間關鍵字 -> 不觸發
+        with tempfile.TemporaryDirectory() as tmp:
+            p = self._chat(tmp, "歡迎詢問")
+            self.assertEqual(mrh._query_info_force_reason("藍海天晴位置在哪", p, "客人A"), "")
+
+    def test_no_hotel_name(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = self._chat(tmp, "請問你想查詢哪一家民宿呢?")
+            self.assertEqual(mrh._query_info_force_reason("空房怎麼查", p, "客人A"), "")
+
+    def test_ensure_category2(self):
+        cls = [{"category": "5. 民宿介紹與民宿位置與交通停車與接駁服務", "score": 80}]
+        out = mrh._ensure_booking_category(
+            cls, "test", "H", "P", category=mrh._QUERY_INFO_CATEGORY)
+        self.assertEqual(out[0]["category"], mrh._QUERY_INFO_CATEGORY)
+        self.assertEqual(out[0]["score"], 90)

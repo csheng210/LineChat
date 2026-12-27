@@ -280,14 +280,18 @@ def _booking_force_reason(pending, chat_path, person) -> str:
     return ""
 
 
-def _ensure_booking_category(classification, reason, hotel, person):
-    """確保分類含「1. 線上訂房」並排最前; 分數低於 60 時抬高至 90。"""
+def _ensure_booking_category(classification, reason, hotel, person, category=None):
+    """確保分類含指定類別並排最前; 分數低於 60 時抬高至 90。
+
+    預設「1. 線上訂房」; 第 2 類護欄(空房/房間資訊)Reuse 本函式帶 category。
+    """
+    category = str(category or _BOOKING_CATEGORY).strip()
     out = [c for c in (classification or []) if isinstance(c, dict)]
     have = next((c for c in out
-                 if str(c.get("category") or "").strip() == _BOOKING_CATEGORY), None)
+                 if str(c.get("category") or "").strip() == category), None)
     if have is None:
-        out.insert(0, {"category": _BOOKING_CATEGORY, "score": 90})
-        print(f"[reply-suggest] {hotel}/{person} {reason} -> 分類補入「{_BOOKING_CATEGORY}」(90) 並排最前")
+        out.insert(0, {"category": category, "score": 90})
+        print(f"[reply-suggest] {hotel}/{person} {reason} -> 分類補入「{category}」(90) 並排最前")
         return out
     changed = False
     if (have.get("score") or 0) < 60:
@@ -300,8 +304,56 @@ def _ensure_booking_category(classification, reason, hotel, person):
             changed = True
             break
     if changed:
-        print(f"[reply-suggest] {hotel}/{person} {reason} -> 「{_BOOKING_CATEGORY}」移到分類最前(分數 {have.get('score')})")
+        print(f"[reply-suggest] {hotel}/{person} {reason} -> 「{category}」移到分類最前(分數 {have.get('score')})")
     return out
+
+
+# ---- 第 2 類護欄(room_query_info_agent) ----
+# 民宿選擇卡片按鈕的固定文字(「查詢藍海天晴空房」/「看藍海天晴房間資訊」等)與
+# 「民宿名+空房/房間資訊」字眼的訊息一律歸第 2 類; 客人手打純民宿名且最近一則
+# 民宿方訊息正在問「哪一家民宿」時也承接第 2 類。
+_QUERY_INFO_CATEGORY = "2. 空房查詢與房間資訊價格"
+_HOTEL_NAMES = ("藍海風晴", "藍海天晴", "飛樂米")
+_HOTEL_CHOICE_MARKER = "哪一家民宿"
+_QUERY_INFO_KEYWORDS = ("空房", "房間資訊", "房況", "房價", "價格", "房型")
+
+
+def _recent_hotel_choice(chat_path, person) -> bool:
+    """歷史檔最近一則民宿方訊息是否正在問「哪一家民宿」(民宿選擇卡片/規則式回覆)。"""
+    try:
+        data = json.loads(Path(chat_path).read_text(encoding="utf-8"))
+        msgs = data.get("messages") if isinstance(data, dict) else data
+        if not isinstance(msgs, list):
+            return False
+        for m in reversed(msgs[-8:]):
+            if not isinstance(m, dict):
+                continue
+            if str(m.get("sender") or "").strip() == str(person or "").strip():
+                continue
+            return _HOTEL_CHOICE_MARKER in str(m.get("content") or "")
+    except Exception:
+        pass
+    return False
+
+
+def _query_info_force_reason(pending, chat_path, person) -> str:
+    """回傳觸發第 2 類護欄的原因; 空字串代表不觸發。
+
+    兩條路徑:
+    1) pending 含民宿名 + 空房/房間資訊关键字 -> 第 2 類(涵蓋選擇卡按鈕固定文字);
+    2) pending 是短民宿名, 且最近一則民宿方訊息在問「哪一家民宿」 -> 承接第 2 類。
+    """
+    s = str(pending or "").strip()
+    if not s:
+        return ""
+    hit = next((h for h in _HOTEL_NAMES if h in s), "")
+    if not hit:
+        return ""
+    if any(k in s for k in _QUERY_INFO_KEYWORDS):
+        return f"pending 含民宿名+空房/房間關鍵字({hit})"
+    if len(s) <= 12 and _recent_hotel_choice(chat_path, person):
+        return f"短民宿名+最近民宿方問民宿({hit})"
+    return ""
 
 
 def _booking_defer_override(result, refs):
@@ -399,6 +451,14 @@ def _two_round_suggest(mod, anlz, hotel, person, content, *, chat_dir, rag_dir, 
     force_reason = _booking_force_reason(pending, chat_path, person)
     if force_reason:
         classification = _ensure_booking_category(classification, force_reason, hotel, person)
+    else:
+        # 第 2 類護欄: 民宿選擇卡按鈕文字/民宿名+空房關鍵字 -> 釘住第 2 類,
+        # 確保 refs 帶進 room_query_info_agent(空房/房間資訊/民宿選擇題)。
+        qi_reason = _query_info_force_reason(pending, chat_path, person)
+        if qi_reason:
+            classification = _ensure_booking_category(
+                classification, qi_reason, hotel, person,
+                category=_QUERY_INFO_CATEGORY)
     # 已結案/未結案切段: 第一回模型標 open_start_index -> 切段 -> 第二回標權重
     # (IGNORE_CLOSED_CHAT=TRUE 只送未結案段; 切段失敗降級用完整紀錄)。
     chat_text_override = None
@@ -527,6 +587,25 @@ def _build_flex(refs, guest_name: str, pending: str = "", hotel: str = "",
     # 訂單確認卡片: 把 agent 的結構化訂單資料傳給 format(其他 format 不收此 kwarg)
     if fmt == "flex_booking_confirm_card.py" and isinstance(r.get("order"), dict):
         rkwargs["order"] = r["order"]
+    # 房間資訊輪播卡: 把 agent 的結構化房間資料(rooms/gallery_url/註記)傳給 format
+    if fmt == "flex_room_info_card.py":
+        if isinstance(r.get("rooms"), list):
+            rkwargs["rooms"] = r["rooms"]
+        if str(r.get("gallery_url") or "").strip():
+            rkwargs["gallery_url"] = str(r["gallery_url"]).strip()
+        if str(r.get("rooms_note") or "").strip():
+            rkwargs["note"] = str(r["rooms_note"]).strip()
+    # 房間照片輪播卡: 詳情頁照片清單 + 房名/詳情頁網址傳給 format
+    if fmt == "flex_room_photos_card.py":
+        if isinstance(r.get("room_photos"), list):
+            rkwargs["room_photos"] = r["room_photos"]
+        if str(r.get("room_name") or "").strip():
+            rkwargs["room_name"] = str(r["room_name"]).strip()
+        if str(r.get("detail_url") or "").strip():
+            rkwargs["detail_url"] = str(r["detail_url"]).strip()
+    # 民宿選擇卡: ask_kind 決定按鈕文字(vacancy=查詢X空房 / rooms=看X房間資訊)
+    if fmt == "flex_hotel_choice_card.py" and str(r.get("ask_kind") or "").strip():
+        rkwargs["ask_kind"] = str(r["ask_kind"]).strip()
     msg = formats.render(fmt, text, **rkwargs)
     # 專屬格式算繪失敗(例參考文檔段結構改了認不出來) -> 降級通用卡片, 不再退純文字。
     if not msg and fmt != "flex_general_card.py":

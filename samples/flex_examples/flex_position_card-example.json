@@ -1,0 +1,74 @@
+{
+  "type": "flex",
+  "altText": "澎湖民宿-藍海天晴 位置與交通",
+  "contents": {
+    "type": "carousel",
+    "contents": [
+      {
+        "type": "bubble",
+        "header": {
+          "type": "box",
+          "layout": "vertical",
+          "spacing": "sm",
+          "backgroundColor": "#1a7f6b",
+          "paddingAll": "12px",
+          "contents": [
+            {
+              "type": "text",
+              "text": "澎湖民宿-藍海天晴",
+              "size": "md",
+              "weight": "bold",
+              "color": "#ffffff",
+              "wrap": true
+            },
+            {
+              "type": "text",
+              "text": "位置與交通",
+              "size": "xs",
+              "color": "#ffffffcc"
+            }
+          ]
+        },
+        "body": {
+          "type": "box",
+          "layout": "vertical",
+          "spacing": "sm",
+          "paddingAll": "12px",
+          "contents": [
+            {
+              "type": "text",
+              "text": "📍 澎湖縣馬公市山水里48-6號",
+              "size": "sm",
+              "wrap": true,
+              "weight": "bold",
+              "color": "#333333"
+            },
+            {
+              "type": "text",
+              "text": "步行約 3~5 分鐘可達山水沙灘。",
+              "size": "sm",
+              "wrap": true,
+              "color": "#666666"
+            }
+          ]
+        },
+        "footer": {
+          "type": "box",
+          "layout": "vertical",
+          "spacing": "sm",
+          "contents": [
+            {
+              "type": "button",
+              "style": "primary",
+              "action": {
+                "type": "uri",
+                "label": "Google 導航",
+                "uri": "https://maps.app.goo.gl/demo"
+              }
+            }
+          ]
+        }
+      }
+    ]
+  }
+}
