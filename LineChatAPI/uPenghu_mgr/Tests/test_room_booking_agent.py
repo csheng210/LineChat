@@ -22,6 +22,15 @@ def _complete_state(**over):
     return base
 
 
+# 空房前置檢查通過的 mock 結果(check_booking_availability 預設值)
+_VAC_OK = {"checked": True, "ok": True, "error": "", "unavailable": [],
+           "unknown": [], "suggestions": [], "prices": []}
+
+# 優惠未套用(apply_promotions 預設 mock 結果)
+_PROMO_OFF = {"applied": False, "base_total": 0, "discount_total": 0,
+              "final_total": 0, "details": [], "note": "", "error": ""}
+
+
 class TestValidPhone(unittest.TestCase):
     def test_ok(self):
         self.assertTrue(rba.valid_phone("0912345678"))
@@ -119,11 +128,14 @@ class TestNodesAndGraph(unittest.TestCase):
         self.assertIn("陳建聖", out)
 
     def test_confirm_when_complete_not_confirmed(self):
-        out = self._run_with({
-            "guest_name": "陳建聖", "guest_phone": "0912345678",
-            "rooms": [{"date": "2027-05-01", "room_names": ["海鷗陽台雙人房"]}],
-            "last_customer_says": "好",
-        }, conversation="沒有確認摘要的對話")
+        # 空房前置檢查 mock 通過 -> 原本確認摘要流程
+        with mock.patch.object(rba, "check_booking_availability",
+                               return_value=_VAC_OK):
+            out = self._run_with({
+                "guest_name": "陳建聖", "guest_phone": "0912345678",
+                "rooms": [{"date": "2027-05-01", "room_names": ["海鷗陽台雙人房"]}],
+                "last_customer_says": "好",
+            }, conversation="沒有確認摘要的對話")
         self.assertTrue(out.startswith(rba.CONFIRM_MARKER), out[:40])
         self.assertIn("海鷗陽台雙人房", out)
 
@@ -244,7 +256,9 @@ class TestMissingReplyAndRunDetail(unittest.TestCase):
         with mock.patch.object(rba, "_llm_extract", return_value={
                 "guest_name": "陳建聖", "guest_phone": "0912345678",
                 "rooms": [{"date": "2027-06-01", "room_names": ["七美海景四人房"]}],
-                "last_customer_says": "我要訂房 6/1"}):
+                "last_customer_says": "我要訂房 6/1"}), \
+                mock.patch.object(rba, "check_booking_availability",
+                                  return_value=_VAC_OK):
             d = rba.run_detail("我要訂房 6/1")
         self.assertEqual(d["state"], "confirm")
         self.assertIn("訂單確認", d["report"])
@@ -294,3 +308,319 @@ class TestDeferState(unittest.TestCase):
         self.assertEqual(d["state"], "defer")
         self.assertIn("我先不安排訂購", d["report"])
         self.assertIn("等你確認再跟我們說囉", d["report"])
+
+
+class TestBookingAvailability(unittest.TestCase):
+    """狀態2 前置空房檢查(check_booking_availability) + 無空房回覆。"""
+
+    @staticmethod
+    def _mk(cp, pd, date, now, total, price="2480"):
+        return {"CPName": cp, "PDName": pd, "Date": date,
+                "NowPdCount": now, "PdCount": total, "NowQueueCount": 0,
+                "PriceNet": price, "PriceName": "旺季"}
+
+    @classmethod
+    def _rows(cls):
+        return [
+            cls._mk("藍海風晴", "海鷗陽台雙人房", "2027-05-01", 0, 3),
+            cls._mk("藍海風晴", "海豚陽台雙人房", "2027-05-01", 2, 3),
+            cls._mk("藍海風晴", "馬公海景四人房", "2027-05-01", 1, 2),
+            cls._mk("藍海風晴", "海鷗陽台雙人房", "2027-05-02", 3, 3),
+            cls._mk("藍海天晴", "海豚陽台雙人房", "2027-05-01", 1, 1),
+        ]
+
+    @staticmethod
+    def _collect(rows):
+        return lambda *a, **kw: (list(rows), [])
+
+    def test_all_available_ok(self):
+        rooms = [{"date": "2027-05-01", "room_names": ["海豚陽台雙人房"]}]
+        out = rba.check_booking_availability(rooms, collect=self._collect(self._rows()))
+        self.assertTrue(out["checked"])
+        self.assertTrue(out["ok"])
+        self.assertEqual(out["unavailable"], [])
+
+    def test_full_unavailable_with_suggestions(self):
+        rooms = [{"date": "2027-05-01", "room_names": ["海鷗陽台雙人房"]}]
+        out = rba.check_booking_availability(rooms, collect=self._collect(self._rows()))
+        self.assertTrue(out["checked"])
+        self.assertFalse(out["ok"])
+        self.assertEqual(out["unavailable"][0]["room"], "海鷗陽台雙人房")
+        self.assertEqual(out["unavailable"][0]["available"], 0)
+        # 建議限同家民宿同日期、可訂、非點名房型
+        sug_rooms = {s["room"] for s in out["suggestions"]}
+        self.assertEqual(sug_rooms, {"海豚陽台雙人房", "馬公海景四人房"})
+        self.assertTrue(all(s["hotel"] == "藍海風晴" for s in out["suggestions"]))
+
+    def test_unknown_room_name(self):
+        rooms = [{"date": "2027-05-01", "room_names": ["獨角獸房型"]}]
+        out = rba.check_booking_availability(rooms, collect=self._collect(self._rows()))
+        self.assertFalse(out["ok"])
+        self.assertEqual(out["unknown"], [{"date": "2027-05-01", "room": "獨角獸房型"}])
+        self.assertEqual(out["unavailable"], [])
+
+    def test_fuzzy_name_match(self):
+        rooms = [{"date": "2027-05-01", "room_names": ["海鷗"]}]
+        out = rba.check_booking_availability(rooms, collect=self._collect(self._rows()))
+        self.assertFalse(out["ok"])  # 海鷗 模糊匹配到 海鷗陽台雙人房 -> 客滿
+        self.assertEqual(out["unavailable"][0]["room"], "海鷗")
+
+    def test_collect_error_fail_open(self):
+        rooms = [{"date": "2027-05-01", "room_names": ["海鷗陽台雙人房"]}]
+        out = rba.check_booking_availability(
+            rooms, collect=lambda *a, **kw: ([], [{"cpid": "1", "error": "401"}]))
+        self.assertFalse(out["checked"])
+        self.assertTrue(out["ok"])  # fail-open: 查詢失敗不擋確認流程
+        self.assertIn("401", out["error"])
+
+    def test_insufficient_rooms(self):
+        # 同日期同名點 2 間 -> 可訂 1 間不足
+        rooms = [{"date": "2027-05-01", "room_names": ["馬公海景四人房", "馬公海景四人房"]}]
+        out = rba.check_booking_availability(rooms, collect=self._collect(self._rows()))
+        self.assertFalse(out["ok"])
+        self.assertEqual(out["unavailable"][0]["available"], 1)
+
+    def test_node_confirm_unavailable_reply(self):
+        check = {"checked": True, "ok": False, "error": "",
+                 "unavailable": [{"date": "2027-05-01", "room": "海鷗陽台雙人房",
+                                  "available": 0, "limit": 3}],
+                 "unknown": [],
+                 "suggestions": [{"date": "2027-05-01", "hotel": "藍海風晴",
+                                  "room": "海豚陽台雙人房", "available": 2,
+                                  "price": "2480"}]}
+        with mock.patch.object(rba, "check_booking_availability",
+                               return_value=check):
+            out = rba.node_confirm(_complete_state())
+        reply = out["reply"]
+        self.assertNotIn(rba.CONFIRM_MARKER, reply)  # 不帶標記 -> 下一輪不算已確認
+        self.assertIn("已被訂走", reply)
+        self.assertIn("海鷗陽台雙人房", reply)
+        self.assertIn("其他可訂房間建議", reply)
+        self.assertIn("海豚陽台雙人房(可訂 2, NT$2,480)", reply)
+        self.assertFalse(out["vacancy_ok"])
+
+    def test_node_confirm_fail_open_note(self):
+        check = {"checked": False, "ok": True, "error": "HTTP 500",
+                 "unavailable": [], "unknown": [], "suggestions": []}
+        with mock.patch.object(rba, "check_booking_availability",
+                               return_value=check):
+            out = rba.node_confirm(_complete_state())
+        self.assertTrue(out["reply"].startswith(rba.CONFIRM_MARKER))
+        self.assertIn("空房系統暫時查詢異常", out["reply"])
+        self.assertTrue(out["vacancy_ok"])
+
+    def test_run_detail_unavailable_state(self):
+        check = {"checked": True, "ok": False, "error": "",
+                 "unavailable": [{"date": "2027-05-01", "room": "海鷗陽台雙人房",
+                                  "available": 0, "limit": 3}],
+                 "unknown": [], "suggestions": []}
+        with mock.patch.object(rba, "_llm_extract", return_value={
+                "guest_name": "陳建聖", "guest_phone": "0912345678",
+                "rooms": [{"date": "2027-05-01", "room_names": ["海鷗陽台雙人房"]}],
+                "last_customer_says": "我要訂房 5/1"}), \
+                mock.patch.object(rba, "check_booking_availability",
+                                  return_value=check):
+            d = rba.run_detail("我要訂房 5/1")
+        self.assertEqual(d["state"], "unavailable")
+        self.assertIn("已被訂走", d["report"])
+        self.assertEqual(d["vacancy"]["unavailable"][0]["room"], "海鷗陽台雙人房")
+
+
+class TestConfirmPrices(unittest.TestCase):
+    """全部有空 -> 確認摘要/卡片資料附房間價格(空房檢查 prices 欄位)。"""
+
+    @staticmethod
+    def _rows():
+        return [
+            {"CPName": "藍海風晴", "PDName": "海豚陽台雙人房", "Date": "2027-05-01",
+             "NowPdCount": 2, "PdCount": 3, "NowQueueCount": 0,
+             "PriceNet": "2480", "PriceName": "旺季"},
+            {"CPName": "藍海風晴", "PDName": "馬公海景四人房", "Date": "2027-05-01",
+             "NowPdCount": 1, "PdCount": 2, "NowQueueCount": 0,
+             "PriceNet": "3480", "PriceName": "旺季"},
+        ]
+
+    def test_check_returns_prices(self):
+        rooms = [{"date": "2027-05-01",
+                  "room_names": ["海豚陽台雙人房", "馬公海景四人房"]}]
+        out = rba.check_booking_availability(
+            rooms, collect=lambda *a, **kw: (self._rows(), []))
+        self.assertTrue(out["ok"])
+        self.assertEqual(out["prices"], [
+            {"date": "2027-05-01", "room": "海豚陽台雙人房",
+             "price": "2480", "price_name": "旺季"},
+            {"date": "2027-05-01", "room": "馬公海景四人房",
+             "price": "3480", "price_name": "旺季"}])
+
+    def test_node_confirm_summary_with_prices(self):
+        check = {"checked": True, "ok": True, "error": "", "unavailable": [],
+                 "unknown": [], "suggestions": [],
+                 "prices": [{"date": "2027-05-01", "room": "海鷗陽台雙人房",
+                             "price": "2480", "price_name": "旺季"}]}
+        with mock.patch.object(rba, "check_booking_availability",
+                               return_value=check), \
+                mock.patch.object(rba, "apply_promotions",
+                                  return_value=_PROMO_OFF):
+            out = rba.node_confirm(_complete_state())
+        self.assertIn(rba.CONFIRM_MARKER, out["reply"])
+        self.assertIn("海鷗陽台雙人房: NT$2,480", out["reply"])
+
+    def test_run_detail_order_carries_prices(self):
+        check = {"checked": True, "ok": True, "error": "", "unavailable": [],
+                 "unknown": [], "suggestions": [],
+                 "prices": [{"date": "2027-06-01", "room": "七美海景四人房",
+                             "price": "2500", "price_name": "旺季"}]}
+        with mock.patch.object(rba, "_llm_extract", return_value={
+                "guest_name": "陳建聖", "guest_phone": "0912345678",
+                "rooms": [{"date": "2027-06-01", "room_names": ["七美海景四人房"]}],
+                "last_customer_says": "我要訂房 6/1"}), \
+                mock.patch.object(rba, "check_booking_availability",
+                                  return_value=check), \
+                mock.patch.object(rba, "apply_promotions",
+                                  return_value=_PROMO_OFF):
+            d = rba.run_detail("我要訂房 6/1")
+        self.assertEqual(d["state"], "confirm")
+        self.assertIn("NT$2,500", d["report"])
+        self.assertEqual(d["order"]["prices"], check["prices"])
+
+
+class TestTraditionalDisplay(unittest.TestCase):
+    """顯示內容簡轉繁 + 價格不帶 /晚(旺季/淡季)。"""
+
+    def test_room_name_shown_traditional(self):
+        check = {"checked": True, "ok": True, "error": "", "unavailable": [],
+                 "unknown": [], "suggestions": [],
+                 "prices": [{"date": "2027-05-01", "room": "海豚陽台双人房",
+                             "price": "1700", "price_name": "淡季"}]}
+        state = _complete_state(
+            rooms=[{"date": "2027-05-01", "room_names": ["海豚陽台双人房"]}])
+        with mock.patch.object(rba, "check_booking_availability",
+                               return_value=check), \
+                mock.patch.object(rba, "apply_promotions",
+                                  return_value=_PROMO_OFF):
+            out = rba.node_confirm(state)
+        self.assertIn("海豚陽台雙人房: NT$1,700", out["reply"])
+        self.assertNotIn("海豚陽台双人房", out["reply"])
+        self.assertNotIn("/晚", out["reply"])
+        self.assertNotIn("淡季", out["reply"])
+
+
+class TestRoomNameVariants(unittest.TestCase):
+    """官網「双人房/雙人房」 vs mgr125「二人房」: 比對前兩側統一寫法。"""
+
+    @staticmethod
+    def _mk(cp, pd, date, now, total, price="2480"):
+        return {"CPName": cp, "PDName": pd, "Date": date,
+                "NowPdCount": now, "PdCount": total, "NowQueueCount": 0,
+                "PriceNet": price, "PriceName": "旺季"}
+
+    def test_shuangren_falls_back_to_erren_row(self):
+        # 客人說「海豚陽台双人房」, 系統列名「海豚陽台二人房」(可訂 2) -> 匹配成功
+        rows = [self._mk("藍海天晴", "海豚陽台二人房", "2027-05-01", 2, 3)]
+        rooms = [{"date": "2027-05-01", "room_names": ["海豚陽台双人房"]}]
+        out = rba.check_booking_availability(
+            rooms, collect=lambda *a, **kw: (rows, []))
+        self.assertTrue(out["ok"])
+        self.assertEqual(out["prices"][0]["room"], "海豚陽台双人房")  # 保留點名寫法
+        self.assertEqual(out["prices"][0]["price"], "2480")
+
+    def test_erren_query_matches_erren_row(self):
+        rows = [self._mk("藍海天晴", "海豚陽台二人房", "2027-05-01", 2, 3)]
+        rooms = [{"date": "2027-05-01", "room_names": ["海豚陽台二人房"]}]
+        out = rba.check_booking_availability(
+            rooms, collect=lambda *a, **kw: (rows, []))
+        self.assertTrue(out["ok"])
+
+    def test_full_row_still_unavailable_after_variant(self):
+        rows = [self._mk("藍海天晴", "海豚陽台二人房", "2027-05-01", 0, 3)]
+        rooms = [{"date": "2027-05-01", "room_names": ["海豚陽台双人房"]}]
+        out = rba.check_booking_availability(
+            rooms, collect=lambda *a, **kw: (rows, []))
+        self.assertFalse(out["ok"])
+        self.assertEqual(out["unavailable"][0]["room"], "海豚陽台双人房")
+
+    def test_variant_row_excluded_from_suggestions(self):
+        # 點名房型客滿 -> 建議不得列出同一房型(变體統一後比對)的其他列
+        rows = [self._mk("藍海天晴", "海豚陽台二人房", "2027-05-01", 0, 3),
+                self._mk("藍海天晴", "海豚陽台二人房", "2027-05-01", 1, 3),
+                self._mk("藍海天晴", "望安海景二人房", "2027-05-01", 1, 2)]
+        rooms = [{"date": "2027-05-01", "room_names": ["海豚陽台双人房"]}]
+        out = rba.check_booking_availability(
+            rooms, collect=lambda *a, **kw: (rows, []))
+        self.assertFalse(out["ok"])
+        sug_rooms = {s["room"] for s in out["suggestions"]}
+        self.assertNotIn("海豚陽台二人房", sug_rooms)
+        self.assertIn("望安海景二人房", sug_rooms)
+
+    def test_no_false_merge_one_char_diff(self):
+        # 一字之差但不同房型: 海景四人房 vs 海豚陽台二人房 不可互配
+        rows = [self._mk("藍海風晴", "馬公海景四人房", "2027-05-01", 1, 2)]
+        rooms = [{"date": "2027-05-01", "room_names": ["海豚陽台双人房"]}]
+        out = rba.check_booking_availability(
+            rooms, collect=lambda *a, **kw: (rows, []))
+        self.assertFalse(out["ok"])
+        self.assertEqual(out["unknown"],
+                         [{"date": "2027-05-01", "room": "海豚陽台双人房"}])
+
+
+class TestConfirmPromotionIntegration(unittest.TestCase):
+    """狀態2 全部有空 -> 優惠方案套用(摘要/卡片資料)。"""
+
+    _CHECK = {"checked": True, "ok": True, "error": "", "unavailable": [],
+              "unknown": [], "suggestions": [],
+              "prices": [{"date": "2027-05-01", "room": "海鷗陽台雙人房",
+                          "price": "2480", "price_name": "旺季"},
+                         {"date": "2027-05-02", "room": "海鷗陽台雙人房",
+                          "price": "2480", "price_name": "旺季"}]}
+    _PROMO = {"applied": True, "base_total": 4960, "discount_total": 300,
+              "final_total": 4660,
+              "details": [{"room": "海鷗陽台雙人房",
+                           "rule_id": "two_nights_minus_300",
+                           "rule_name": "連續兩晚優惠", "nights": 2,
+                           "discount": 300}], "note": "", "error": ""}
+
+    def test_summary_shows_totals(self):
+        state = _complete_state(
+            rooms=[{"date": "2027-05-01", "room_names": ["海鷗陽台雙人房"]},
+                   {"date": "2027-05-02", "room_names": ["海鷗陽台雙人房"]}])
+        with mock.patch.object(rba, "check_booking_availability",
+                               return_value=self._CHECK), \
+                mock.patch.object(rba, "apply_promotions",
+                                  return_value=self._PROMO) as m:
+            out = rba.node_confirm(state)
+        # 明細帶的是空房查詢價格
+        self.assertEqual(m.call_args[0][1], self._CHECK["prices"])
+        self.assertIn("2027-05-01:", out["reply"])
+        self.assertIn("2027-05-01:\n  海鷗陽台雙人房: NT$2,480", out["reply"])
+        self.assertIn("合計: NT$4,960", out["reply"])
+        self.assertIn("適用優惠方案: 連續兩晚優惠", out["reply"])
+        self.assertIn("優惠減價: -NT$300", out["reply"])
+        self.assertIn("最終價格: NT$4,660", out["reply"])
+        self.assertEqual(out["promotion"], self._PROMO)
+
+    def test_run_detail_order_carries_promotion(self):
+        with mock.patch.object(rba, "_llm_extract", return_value={
+                "guest_name": "陳建聖", "guest_phone": "0912345678",
+                "rooms": [{"date": "2027-05-01", "room_names": ["海鷗陽台雙人房"]},
+                          {"date": "2027-05-02", "room_names": ["海鷗陽台雙人房"]}],
+                "last_customer_says": "我要訂房 5/1-5/2"}), \
+                mock.patch.object(rba, "check_booking_availability",
+                                  return_value=self._CHECK), \
+                mock.patch.object(rba, "apply_promotions",
+                                  return_value=self._PROMO):
+            d = rba.run_detail("我要訂房 5/1-5/2")
+        self.assertEqual(d["state"], "confirm")
+        self.assertEqual(d["order"]["promotion"], self._PROMO)
+
+    def test_no_discount_summary_unchanged(self):
+        # 優惠未套用(applied=False) -> 摘要只有價格, 無小計/總價欄
+        with mock.patch.object(rba, "check_booking_availability",
+                               return_value=self._CHECK), \
+                mock.patch.object(rba, "apply_promotions",
+                                  return_value=_PROMO_OFF):
+            out = rba.node_confirm(_complete_state())
+        self.assertIn("海鷗陽台雙人房: NT$2,480", out["reply"])
+        self.assertIn("合計: NT$4,960", out["reply"])
+        self.assertNotIn("適用優惠方案", out["reply"])
+        self.assertNotIn("優惠減價", out["reply"])
+        self.assertNotIn("最終價格", out["reply"])

@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "currency": "TWD",
+  "rules": [
+    {
+      "id": "two_nights_minus_300",
+      "name": "連續兩晚優惠",
+      "description": "同一間房連續住 2 晚: 第一晚原價, 第二晚每間折 300 元。",
+      "min_nights": 2,
+      "max_nights": 2,
+      "discount_per_room_per_night": 300,
+      "skip_first_night": true
+    },
+    {
+      "id": "three_plus_nights_minus_300",
+      "name": "連續三晚以上優惠",
+      "description": "同一間房連續住 3 晚以上: 每間每晚折 300 元。",
+      "min_nights": 3,
+      "max_nights": null,
+      "discount_per_room_per_night": 300,
+      "skip_first_night": false
+    }
+  ]
+}

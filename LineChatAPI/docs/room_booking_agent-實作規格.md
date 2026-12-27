@@ -63,9 +63,37 @@ class BookingState(TypedDict):
 
 - **route_node 三路由**(確定性規則,避免 LLM 不穩定):
   1. `complete == False` -> 狀態1(摘要還缺甚麼輸入資訊)
-  2. `complete == True` 且 `confirmed == False` -> 狀態2(摘要最後確認訂購的資訊)
+  2. `complete == True` 且 `confirmed == False` -> 狀態2(先做**空房前置檢查**再摘要最後確認訂購的資訊)
   3. `complete == True` 且 `confirmed == True` -> 狀態3(執行線上訂購)
 
+### 狀態2 空房前置檢查(check_booking_availability)
+
+請客人確認前先查 mgr125 空房系統(collect_room_rows, cpid 1,2,105, 最早入住日起算):
+
+- 每間點名房型在該日期至少可訂 1 間(NowPdCount; 同日同名點 N 間需 NowPdCount >= N);
+  房名先正規化精確比對, 再雙向子字串模糊比對; 正規化含同義變體統一(官網「双人房/`n  雙人房」vs mgr125「二人房」, 例: 海豚陽台二人房; 不用編輯距離類通用模糊`n  比對, 避免「海景/山景」「四人/二人」一字之差的不同房型誤配)。
+- 全部有空 -> 原本的訂單確認摘要(帶【訂單確認】標記)。
+- 有房間已被訂走/不足, 或系統找不到該房型 -> state=`unavailable`: 回覆「已被訂走/
+  找不到房型」+ 同日期其他可訂房間建議(優先同家民宿, 每日期最多 5 筆, 含可訂數與價格);
+  **不帶【訂單確認】標記**, 下一輪不會被判定為已確認。
+- 空房系統查詢失敗 -> fail-open: 仍走原確認流程, 摘要加「空房系統暫時查詢異常」註記。
+
+
+### 狀態2 優惠方案套用(apply_promotions)
+
+全部有空、取得價格後, 將訂單明細(逐房逐晚價格)與優惠規則(`uPenghu_mgr/config/promotions.json`)
+交給 LLM 計算可優惠金額與最終總價(`agent_tools/promotion_tools.py`):
+
+- 規則檔: 每條規則含 `rule_id`/`rule_name`/`min_nights`/`max_nights`/`skip_first_night`/`discount_per_night`/`enabled`。
+  現行規則: **連續兩晚優惠**(第一晚原價、第二晚 -300/間)、**連續三晚以上優惠**(每間每晚 -300)。
+- LLM 輸出單行 JSON `{details, discount_total, note}`; 折數 clamp 至 [0, base_total], 最終總價 = 小計 - 優惠。
+- LLM 失敗/無法解析或無價格資料 -> fail-open(不影響原確認流程, 只顯示小計與總價)。
+- 摘要與確認卡片排版(日期分組):
+  `日期:` -> 逐房 `  房名: NT$X`; 群組間空行。
+  顯示文字統一簡轉繁(opencc s2tw, 臺->台 對齊 mgr125 命名); 價格顯示 NT$X, 不附 /晚 與旺季/淡季。
+- 有價格時附 `合計: NT$X`; 優惠套用成功時依序附 `——` / `適用優惠方案: 優惠說明`
+  (LLM note 優先, 缺則規則名) / `優惠減價: -NT$X` / `最終價格: NT$X`(order.promotion)。
+- 有價格但無優惠 -> 只顯示 `合計: NT$X`。
 ## 4. 判定規則
 
 ### 客戶輸入完整性(complete)
@@ -155,11 +183,11 @@ def execute_booking(state: BookingState) -> dict:
 回應由 `{"report"}` 擴為:
 
 ```json
-{"report": "回覆文字", "state": "missing|confirm|book", "order": {"guest_name": "...", "guest_phone": "...", "rooms": [{"date": "...", "room_names": ["..."]}]}}
+{"report": "回覆文字", "state": "missing|confirm|unavailable|defer|book", "order": {"guest_name": "...", "guest_phone": "...", "rooms": [{"date": "...", "room_names": ["..."]}], "prices": [{"date": "...", "room": "...", "price": "...", "price_name": "..."}]}, "vacancy": {"checked": true, "ok": true, "error": "", "unavailable": [], "unknown": [], "suggestions": [], "prices": [...]}}
 ```
 
-- `state` 對應 route_after_extract 三路由:不完整=missing(狀態1)、完整未確認=confirm(狀態2)、完整+已確認=book(狀態3)。
-- `order` 為結構化訂單資料(狀態2/3 給卡片算繪用)。
+- `state` 對應路由:不完整=missing(狀態1)、完整未確認=confirm(狀態2)、完整+已確認=book(狀態3)、完整未確認但空房前置檢查有房間被訂走/不足=unavailable、完整但客人再想想=defer(狀態4)。
+- `order` 為結構化訂單資料(狀態2/3 給卡片算繪用); `prices` 為空房前置檢查匹配到的房型價格(確認摘要與卡片顯示 NT$X,XXX 用)。
 - `run()` 維持回字串(=report);新增 `run_detail()` 回完整 dict。
 
 ### 狀態1(missing)輸出精簡

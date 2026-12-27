@@ -85,7 +85,7 @@ _EXTRACT_SYSTEM = (
     "3. 有明確區間(例 5/1-5/3)照區間; 對話中有多組日期時只取客人最新一次提問的日期。\n"
     "4. hotel 只能是 藍海風晴/藍海天晴/飛樂米 三者之一; 沒講明或分不清就留空。\n"
     "5. room_name 是客人點名的房型/房間名稱(例: 海鷗陽台雙人房); 沒點名就留空。\n"
-    "6. 只抽客人明確提供過的資訊, 严禁捏造; 抽不到就留空字串。\n"
+    "6. 只抽客人明確提供過的資訊, 嚴禁捏造; 抽不到就留空字串。\n"
     "7. 以『客人最新提問』為錨點: 最新提問是在問『有哪些民宿可選/哪一家/哪幾家』時,\n"
     "   代表客人重新開始提問, hotel 與日期都留空, 不要沿用聊天背景裡舊的日期或民宿名。\n"
 )
@@ -241,7 +241,7 @@ def _finalize_dates(state: QueryInfoState, today: _dt.date) -> None:
             d_to = d_from + _dt.timedelta(days=_MAX_RANGE_DAYS - 1)
             state["note"] = (f"系統空房查詢上限 {_MAX_RANGE_DAYS} 天, "
                              f"已收斂為 {d_from.isoformat()} ~ {d_to.isoformat()}, "
-                             "其餘日期請来电確認")
+                             "其餘日期請來電確認")
     state["date_from"] = d_from.isoformat() if d_from else ""
     state["date_to"] = d_to.isoformat() if d_to else ""
 

@@ -6,7 +6,9 @@
 狀態流程:
     START -> extract(LLM 抽欄位) -> route(確定性三路由)
         不完整            -> 狀態1 missing (摘要還缺甚麼輸入資訊)
-        完整但未確認       -> 狀態2 confirm (訂單確認摘要, 帶【訂單確認】標記)
+        完整但未確認       -> 狀態2 confirm (先前置空房檢查: 全部有空 -> 訂單確認
+        摘要, 帶【訂單確認】標記; 有房間被訂走/不足 -> 改回「已被訂走 +
+        其他可訂建議」(state=unavailable, 不帶標記); 查詢失敗 fail-open 走原流程)
         完整且已確認       -> 狀態3 book    (執行線上訂購; 過渡期回訂位成功)
     -> END
 
@@ -22,6 +24,8 @@ import json
 import re
 from typing import TypedDict
 
+from ..agent_tools.promotion_tools import apply_promotions
+from ..agent_tools.room_tools import collect_room_rows
 from ..libs.llm import build_llm
 
 # 狀態2 輸出的固定標記: route 用確定性偵測「前一步是否為訂單確認摘要」。
@@ -68,6 +72,9 @@ class BookingState(TypedDict, total=False):
     confirmed: bool        # 客戶最後回覆確認輸入
     deferring: bool        # 狀態4: 完整但客人要再想想/先取消
     missing: list          # 狀態1: 缺哪些欄位
+    vacancy: dict          # 狀態2: 空房前置檢查結果(check_booking_availability)
+    vacancy_ok: bool       # 狀態2: 空房檢查通過(True/查詢失敗 fail-open)/False=有房間被訂走
+    promotion: dict        # 狀態2: 優惠方案套用結果(apply_promotions; 全部有空時)
     reply: str             # 各狀態產出的回覆文字
 
 
@@ -182,7 +189,7 @@ _EXTRACT_SYSTEM = (
     "規則:\n"
     "1. 相對日期(明年/明天/週末/下週)以『今天日期』為基準換算成 YYYY-MM-DD。\n"
     "2. rooms 依日期由近到遠排序; 同一天有多間房合併為一筆的 room_names。\n"
-    "3. 只抽客人明確提供過的資訊, 严禁捏造; 抽不到就給空字串/空陣列。\n"
+    "3. 只抽客人明確提供過的資訊, 嚴禁捏造; 抽不到就給空字串/空陣列。\n"
     "4. 若對話中有多筆訂房請求(先前已報過其他日期/房型的舊訂單), "
        "只抽客人最新一次提出的訂房內容, 忽略更早的歷史訂單。\n"
     "5. last_customer_says = 對話中客人(非民宿方)最後發送的一則訊息文字。\n"
@@ -298,17 +305,255 @@ def is_confirmed(conversation: str, last_says: str) -> bool:
     return any(k in s for k in _AFFIRMATIVE)
 
 
+# ---------- 空房前置檢查(狀態2 確認前) ----------
+
+# 三家民宿 cpid(mgr125 空房系統; 端點僅支援單一 cpid, collect_room_rows 逐家查)。
+_ALL_CPIDS = "1,2,105"
+_MAX_SUGGESTIONS = 5
+
+
+# 官網/客人常說「双人房/雙人房」, mgr125 空房系統用「二人房」(例: 海豚陽台二人房)
+# -> 比對前兩側統一成同一寫法。只列實證過的同義變體; 不用編輯距離類通用模糊
+# 比對, 避免「海景/山景」「四人/二人」這種一字之差但不同房型的誤匹配。
+_ROOM_NAME_VARIANTS = (("双人房", "二人房"), ("雙人房", "二人房"))
+
+
+def _norm_name(s) -> str:
+    """房名正規化(去空白 + 同義變體統一), 供比對。"""
+    out = re.sub(r"\s+", "", str(s or ""))
+    for src, dst in _ROOM_NAME_VARIANTS:
+        out = out.replace(src, dst)
+    return out
+
+
+def _find_room_row(rows_by_date: dict, date: str, name: str):
+    """(日期, 房名) -> mgr125 列: 先正規化精確比對, 再雙向子字串模糊比對。"""
+    q = _norm_name(name)
+    rows = rows_by_date.get(date) or []
+    for r in rows:
+        if _norm_name(r.get("PDName")) == q:
+            return r
+    if q:
+        for r in rows:
+            pn = _norm_name(r.get("PDName"))
+            if pn and (q in pn or pn in q):
+                return r
+    return None
+
+
+def check_booking_availability(rooms, *, collect=None) -> dict:
+    """訂房前置空房檢查(狀態2 確認前用; 確定性, 不打 LLM)。
+
+    rooms [{"date": "YYYY-MM-DD", "room_names": [...]}] 逐筆到 mgr125 空房系統
+    (collect_room_rows, 最早日期起算 7 天; 完整性檢查已保證跨度 <= 7 天)核對:
+    每間房至少可訂 1 間(NowPdCount)。回傳:
+      {"checked": bool,      # False=查詢失敗(fail-open, 呼叫端走原確認流程)
+       "ok": bool,           # 全部有空 且 房型都認得出來
+       "error": "",          # checked=False 時的原因
+       "unavailable": [...], # {"date","room","available","limit"} 已訂走/不足
+       "unknown": [...],     # {"date","room"} 系統找不到此房型
+       "suggestions": [...], # 受影響日期的替代建議 {"date","hotel","room",
+                             #  "available","price"}, 每日期最多 _MAX_SUGGESTIONS 筆
+       "prices": [...]}      # 匹配到列的點名房型價格 {"date","room","price",
+                             #  "price_name"}(確認摘要/卡片顯示用)
+    """
+    empty = {"checked": True, "ok": True, "error": "", "unavailable": [],
+             "unknown": [], "suggestions": [], "prices": []}
+    rooms = [r for r in rooms or [] if isinstance(r, dict)]
+    if not rooms:
+        return empty
+    dates = sorted({str(r.get("date") or "").strip() for r in rooms if r.get("date")})
+    if not dates:
+        return empty
+    collect = collect or collect_room_rows
+    rows, errors = collect(_ALL_CPIDS, dates[0])
+    rows = list(rows or [])
+    if errors and not rows:
+        return {"checked": False, "ok": True,
+                "error": "; ".join(str(e.get("error", e)) for e in errors),
+                "unavailable": [], "unknown": [], "suggestions": [], "prices": []}
+    rows_by_date: dict = {}
+    for r in rows:
+        rows_by_date.setdefault(str(r.get("Date", ""))[:10], []).append(r)
+    # 每 (日期, 房名) 需要的間數(同日同名重複點名合併)
+    needed: dict = {}
+    for r in rooms:
+        d = str(r.get("date") or "").strip()
+        for n in r.get("room_names") or []:
+            n = str(n).strip()
+            if d and n:
+                needed[(d, n)] = needed.get((d, n), 0) + 1
+    unavailable, unknown, hotels, prices = [], [], {}, []
+    for (d, n), cnt in needed.items():
+        row = _find_room_row(rows_by_date, d, n)
+        if row is None:
+            unknown.append({"date": d, "room": n})
+            continue
+        prices.append({"date": d, "room": n,
+                       "price": str(row.get("PriceNet") or ""),
+                       "price_name": str(row.get("PriceName") or "")})
+        cp = str(row.get("CPName") or "")
+        if cp and cp not in hotels:
+            hotels[cp] = cp  # 保序: 第一筆匹配列的公司 -> 建議限同家民宿
+        avail = int(row.get("NowPdCount") or 0)
+        if avail < cnt:
+            unavailable.append({"date": d, "room": n, "available": avail,
+                                "limit": int(row.get("PdCount") or 0)})
+    ok = not unavailable and not unknown
+    suggestions = []
+    if not ok:
+        hotel = next(iter(hotels), "")
+        bad_dates = sorted({u["date"] for u in unavailable + unknown})
+        asked = {d: {_norm_name(n) for (dd, n) in needed if dd == d}
+                 for d in bad_dates}
+        for date in bad_dates:
+            cand = [r for r in rows_by_date.get(date, [])
+                    if int(r.get("NowPdCount") or 0) > 0
+                    and _norm_name(r.get("PDName")) not in asked[date]
+                    and (not hotel or str(r.get("CPName") or "") == hotel)]
+            cand.sort(key=lambda r: -int(r.get("NowPdCount") or 0))
+            for r in cand[:_MAX_SUGGESTIONS]:
+                suggestions.append({"date": date,
+                                    "hotel": str(r.get("CPName") or ""),
+                                    "room": str(r.get("PDName") or ""),
+                                    "available": int(r.get("NowPdCount") or 0),
+                                    "price": str(r.get("PriceNet") or "")})
+    return {"checked": True, "ok": ok, "error": "", "unavailable": unavailable,
+            "unknown": unknown, "suggestions": suggestions, "prices": prices}
+
+
+def _unavailable_reply(state: BookingState, check: dict) -> str:
+    """無空房/不足/房型認不出 -> 回覆被訂走 + 其他可訂建議(不帶確認標記)。"""
+    lines = ["不好意思，您的訂房內容有以下房間目前無法下訂："]
+    for u in check.get("unavailable") or []:
+        lines.append("  - {} {}：已被訂走（可訂 {}/{}）".format(
+            u.get("date", ""), _to_trad(u.get("room", "")),
+            u.get("available", 0), u.get("limit", 0)))
+    for u in check.get("unknown") or []:
+        lines.append("  - {} {}：系統中找不到這個房型".format(
+            u.get("date", ""), _to_trad(u.get("room", ""))))
+    sugs = check.get("suggestions") or []
+    if sugs:
+        hotels = sorted({str(s.get("hotel") or "").strip()
+                         for s in sugs if str(s.get("hotel") or "").strip()})
+        multi = len(hotels) > 1  # 建議跨多家民宿 -> 每筆附公司名, 標題不標特定家
+        head = "" if multi else (hotels[0] + " " if hotels else "")
+        lines.append("")
+        lines.append(head + "其他可訂房間建議：")
+        by_date: dict = {}
+        for s in sugs:
+            by_date.setdefault(s["date"], []).append(s)
+        for date in sorted(by_date):
+            parts = []
+            for s in by_date[date]:
+                price = str(s.get("price") or "")
+                tail = ", NT${:,}".format(int(price)) if price.isdigit() else ""
+                room = _to_trad(s.get("room") or "")
+                if multi and str(s.get("hotel") or "").strip():
+                    room = "{} {}".format(_to_trad(s["hotel"]), room)
+                parts.append("{}(可訂 {}{})".format(room, s.get("available", 0), tail))
+            lines.append("  {}: {}".format(date, "、".join(parts)))
+        lines.append("")
+        lines.append("換上面的房型或日期，再幫您確認訂房！")
+    else:
+        lines.append("")
+        lines.append("想換其他房型或日期的話，隨時告訴我們！")
+    return "\n".join(lines)
+
+
 # ---------- 圖節點 ----------
 
+_CC = None  # opencc 簡轉繁轉換器(延遲初始化)
+
+
+def _to_trad(text) -> str:
+    """顯示文字簡轉繁(opencc s2tw, 臺->台 對齊 mgr125 命名); 套件缺漏 -> 原字。"""
+    s = str(text or "")
+    if not s:
+        return s
+    global _CC
+    if _CC is None:
+        try:
+            from opencc import OpenCC
+            _CC = OpenCC("s2tw")
+        except Exception:
+            _CC = False
+    if _CC:
+        s = _CC.convert(s).replace("臺", "台")
+    return s
+
+
+def _price_text(p: dict | None) -> str:
+    """空房檢查價格欄位 -> 顯示文字 ' NT$2,500'; 無價格回 ''。"""
+    if not isinstance(p, dict):
+        return ""
+    raw = str(p.get("price") or "").replace(",", "").strip()
+    if not raw.isdigit():
+        return ""
+    return f" NT${int(raw):,}"
+
+
+def _vacancy_price_map(state: BookingState) -> dict:
+    """(日期, 房名) -> 價格欄位(狀態2 空房前置檢查帶進 state['vacancy'])。"""
+    prices = (state.get("vacancy") or {}).get("prices") or []
+    out = {}
+    for p in prices:
+        if isinstance(p, dict):
+            out.setdefault((str(p.get("date") or ""), str(p.get("room") or "")), p)
+    return out
+
+
+def _promo_desc(promo: dict) -> str:
+    """優惠說明文字: LLM note 優先, 缺則以規則名去重組合。"""
+    note = str(promo.get("note") or "").strip()
+    if note:
+        return note
+    names = []
+    for d in promo.get("details") or []:
+        if isinstance(d, dict):
+            nm = str(d.get("rule_name") or d.get("rule_id") or "").strip()
+            if nm and nm not in names:
+                names.append(nm)
+    return "、".join(names) or "優惠方案"
+
+
+def _price_total(price_map: dict) -> int:
+    """空房價格欄位加總(無優惠時『合計』顯示用)。"""
+    total = 0
+    for p in price_map.values():
+        if isinstance(p, dict):
+            raw = str(p.get("price") or "").replace(",", "").strip()
+            if raw.isdigit():
+                total += int(raw)
+    return total
+
+
 def _order_summary(state: BookingState) -> str:
-    """訂單摘要文字(狀態2/3 共用): 姓名/電話/逐日房間清單。"""
-    lines = [f"旅客: {state.get('guest_name', '')}",
+    """訂單摘要文字(狀態2/3 共用): 姓名/電話/逐日房間(日期分組) + 合計/優惠/最終價格。"""
+    lines = [f"旅客: {_to_trad(state.get('guest_name', ''))}",
              f"手機: {state.get('guest_phone', '')}", "訂房內容:"]
+    price_map = _vacancy_price_map(state)
+    promo = state.get("promotion") or {}
+    promo_on = bool(promo.get("applied") and promo.get("discount_total"))
     for r in state.get("rooms") or []:
         if isinstance(r, dict):
-            names = "、".join(str(n) for n in (r.get("room_names") or []))
-            lines.append(f"  {r.get('date', '')}  {names}")
-    return "\n".join(lines)
+            d = str(r.get("date") or "")
+            lines.append(f"{d}:")
+            for n in (r.get("room_names") or []):
+                pt = _price_text(price_map.get((d, str(n))))
+                nn = _to_trad(n)
+                lines.append(f"  {nn}: {pt.strip()}" if pt else f"  {nn}")
+            lines.append("")
+    if price_map or promo_on:
+        if promo_on:
+            lines.append(f"合計: NT${int(promo.get('base_total') or 0):,}")
+            lines.append("——")
+            lines.append(f"適用優惠方案: {_to_trad(_promo_desc(promo))}")
+            lines.append(f"優惠減價: -NT${int(promo.get('discount_total') or 0):,}")
+            lines.append(f"最終價格: NT${int(promo.get('final_total') or 0):,}")
+        else:
+            lines.append(f"合計: NT${_price_total(price_map):,}")
+    return "\n".join(lines).rstrip()
 
 
 def node_extract(state: BookingState) -> dict:
@@ -365,12 +610,13 @@ def node_missing(state: BookingState) -> dict:
     name = str(state.get("guest_name") or "").strip()
     phone = str(state.get("guest_phone") or "").strip()
     if name:
-        known.append(f"旅客: {name}")
+        known.append(f"旅客: {_to_trad(name)}")
     if phone:
         known.append(f"手機: {phone}")
     for r in state.get("rooms") or []:
         if isinstance(r, dict):
-            names = "、".join(str(n).strip() for n in (r.get("room_names") or []) if str(n).strip())
+            names = "、".join(_to_trad(n).strip()
+                              for n in (r.get("room_names") or []) if str(n).strip())
             d = str(r.get("date") or "").strip()
             if names or d:
                 known.append(f"{d}  {names}".strip())
@@ -388,11 +634,30 @@ def node_missing(state: BookingState) -> dict:
 
 
 def node_confirm(state: BookingState) -> dict:
-    """狀態2: 訂單確認摘要(帶【訂單確認】標記, 供下一輪確認性判定)。"""
+    """狀態2: 空房前置檢查 -> 訂單確認摘要(帶【訂單確認】標記)。
+
+    請客人確認前先查 mgr125 空房: 全部有空 -> 確認摘要; 有房間已被訂走/
+    不足或房型認不出 -> 改回「已被訂走 + 其他可訂建議」(不帶標記, 下一輪
+    不會被判定為已確認); 空房查詢失敗(fail-open) -> 仍走原確認流程加註記。
+    """
+    check = check_booking_availability(state.get("rooms") or [])
+    state["vacancy"] = check
+    if check.get("checked") and not check.get("ok"):
+        state["vacancy_ok"] = False
+        state["reply"] = _unavailable_reply(state, check)
+        return state
+    state["vacancy_ok"] = True
+    # 全部有空 -> 套用優惠方案(config/promotions.json 規則 + 空房查詢價格問模型)
+    state["promotion"] = apply_promotions(state.get("rooms") or [],
+                                          check.get("prices") or [])
+    note = ""
+    if check.get("error"):
+        note = "\n\n（註：空房系統暫時查詢異常，尚未確認空房，下訂時再幫您核對。）"
     state["reply"] = (
         f"{CONFIRM_MARKER}\n請確認您的訂購資訊：\n\n"
         f"{_order_summary(state)}\n\n"
-        "確認無誤回覆『確認』即可為您下訂；需要修改直接告訴我們。")
+        "確認無誤回覆『確認』即可為您下訂；需要修改直接告訴我們。"
+        + note)
     return state
 
 
@@ -445,8 +710,10 @@ def build_graph():
 def run_detail(prompt: str, *, chat_text: str = "", force_fallback: bool = False) -> dict:
     """執行訂房狀態機, 回傳明細 dict:
 
-    {"state": "missing|confirm|defer|book", "report": "回覆文字",
-     "order": {"guest_name", "guest_phone", "rooms"}}
+    {"state": "missing|confirm|unavailable|defer|book", "report": "回覆文字",
+     "order": {"guest_name", "guest_phone", "rooms", "prices"},
+     "vacancy": {"checked", "ok", "error", "unavailable", "unknown",
+                 "suggestions"}}
 
     state 對應 route_after_extract 四路由: 不完整=missing(狀態1)、
     完整未確認=confirm(狀態2)、完整+延後(我在想想/先取消)=defer(狀態4)、
@@ -458,7 +725,9 @@ def run_detail(prompt: str, *, chat_text: str = "", force_fallback: bool = False
     def _order(s: dict) -> dict:
         return {"guest_name": str(s.get("guest_name") or ""),
                 "guest_phone": str(s.get("guest_phone") or ""),
-                "rooms": s.get("rooms") or []}
+                "rooms": s.get("rooms") or [],
+                "prices": (s.get("vacancy") or {}).get("prices") or [],
+                "promotion": s.get("promotion") or {}}
 
     try:
         result = build_graph().invoke(state)
@@ -470,9 +739,12 @@ def run_detail(prompt: str, *, chat_text: str = "", force_fallback: bool = False
                 st = "book"
             elif result.get("deferring"):
                 st = "defer"
+            elif result.get("vacancy_ok") is False:
+                st = "unavailable"   # 狀態2 前置空房檢查: 有房間被訂走/不足
             else:
                 st = "confirm"
-            return {"state": st, "report": reply, "order": _order(result)}
+            return {"state": st, "report": reply, "order": _order(result),
+                    "vacancy": result.get("vacancy") or {}}
     except Exception as exc:  # noqa: BLE001 - 模型/圖失敗 -> 規則式缺項回覆
         state.update({"conversation": conversation})
         try:

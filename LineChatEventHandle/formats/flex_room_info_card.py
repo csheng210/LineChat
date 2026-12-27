@@ -4,7 +4,7 @@ room_query_info_agent 狀態4(查詢房間資訊)專用: 用結構化房間資�
 左右滑動 carousel, 每張卡:
     header: AI客服回覆
     body:   一張房間代表照片 + 房名 + 旺季價格(平日/假日)
-    footer: 「更多房間資訊」uri 按鈕 -> 該房詳情頁 /product/item/?pdid=N
+    footer: 「我要訂這間」message 按鈕(發出「我要線上訂房 {房名}」)+`n          「更多房間資訊」uri 按鈕 -> 該房詳情頁 /product/item/?pdid=N
 最後附加一張「更多房間資訊」卡(按鈕連 Gallery 首頁; 沒有 gallery_url 則不加)。
 rooms 空 -> None, 呼叫端降級通用卡片。
 
@@ -52,9 +52,15 @@ def _room_bubble(r: dict) -> dict | None:
     body.append({"type": "text", "text": _price_line(r), "size": "md",
                  "wrap": True, "color": "#555555"})
     footer = []
+    # 「我要訂這間」: message action, 客人點選後以客人身分發出
+    # 「我要線上訂房 {房名}」-> 走既有「線上訂房」分類 -> room_booking_agent
+    if name:
+        footer.append({"type": "button", "style": "primary",
+                       "action": {"type": "message", "label": "我要訂這間",
+                                  "text": f"我要線上訂房 {name}"}})
     detail = str(r.get("detail_url") or "").strip()
     if detail:
-        footer.append({"type": "button", "style": "primary",
+        footer.append({"type": "button", "style": "secondary",
                        "action": {"type": "uri", "label": _MORE_LABEL, "uri": detail}})
     return {
         "type": "bubble",

@@ -32,7 +32,14 @@ class TestFlexRoomInfoCard(unittest.TestCase):
         self.assertIn("NT$2,880", body_text)
         img = b0["body"]["contents"][0]
         self.assertEqual(img["type"], "image")
-        btn = b0["footer"]["contents"][0]["action"]
+        # footer 兩顆按鈕: 我要訂這間(message) + 更多房間資訊(uri)
+        footers = b0["footer"]["contents"]
+        self.assertEqual(len(footers), 2)
+        book = footers[0]["action"]
+        self.assertEqual(book["type"], "message")
+        self.assertEqual(book["label"], "我要訂這間")
+        self.assertEqual(book["text"], "我要線上訂房 海鷗陽台雙人房")
+        btn = footers[1]["action"]
         self.assertEqual(btn["type"], "uri")
         self.assertEqual(btn["label"], "更多房間資訊")
         self.assertIn("pdid=51", btn["uri"])

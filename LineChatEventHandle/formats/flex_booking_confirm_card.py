@@ -7,7 +7,7 @@ footer 放「確認訂單」「我在想想」兩個按鈕(message action: 客�
     我在想想 -> "線上訂房, 先取消, 我在想想" (否定語 -> agent 不下訂)
 
     header: 訂單確認
-    body:   旅客 / 手機 / 訂房內容(逐日 日期+房型)
+    body:   旅客 / 手機 / 訂房內容(逐日 日期+房型; order.prices 有資料時附價格;`n            order.promotion 有優惠時附 小計/優惠/總價)
     footer: [確認] [取消]
 
 render() 介面與 formats/ 其他模組一致: render(text, *, order=..., **kwargs)。
@@ -22,22 +22,101 @@ _HEADER_COLOR = "#1a7f6b"
 _ROW_SIZE = "lg"
 
 
+_CC = None  # opencc 簡轉繁轉換器(延遲初始化)
+
+
+def _to_trad(text) -> str:
+    """顯示文字簡轉繁(opencc s2tw, 臺->台 對齊 mgr125 命名); 套件缺漏 -> 原字。"""
+    s = str(text or "")
+    if not s:
+        return s
+    global _CC
+    if _CC is None:
+        try:
+            from opencc import OpenCC
+            _CC = OpenCC("s2tw")
+        except Exception:
+            _CC = False
+    if _CC:
+        s = _CC.convert(s).replace("臺", "台")
+    return s
+
+
+def _price_text(p: dict | None) -> str:
+    """order['prices'] 價格欄位 -> 'NT$2,500'; 無價格回 ''。"""
+    if not isinstance(p, dict):
+        return ""
+    raw = str(p.get("price") or "").replace(",", "").strip()
+    if not raw.isdigit():
+        return ""
+    return f"NT${int(raw):,}"
+
+
+def _promo_desc(promo: dict) -> str:
+    """優惠說明文字: LLM note 優先, 缺則以規則名去重組合。"""
+    note = str(promo.get("note") or "").strip()
+    if note:
+        return note
+    names = []
+    for d in promo.get("details") or []:
+        if isinstance(d, dict):
+            nm = str(d.get("rule_name") or d.get("rule_id") or "").strip()
+            if nm and nm not in names:
+                names.append(nm)
+    return "、".join(names) or "優惠方案"
+
+
+def _price_total(prices: list) -> int:
+    """價格欄位加總(無優惠時『合計』顯示用)。"""
+    total = 0
+    for p in prices or []:
+        if isinstance(p, dict):
+            raw = str(p.get("price") or "").replace(",", "").strip()
+            if raw.isdigit():
+                total += int(raw)
+    return total
+
+
 def _order_lines(order: dict) -> list:
-    """order dict -> 顯示列文字清单(旅客/手機/逐日房間)。"""
+    """order dict -> 顯示列文字清單(旅客/手機; 日期分組房間; 合計/優惠/最終價格)。"""
     lines = []
     name = str(order.get("guest_name") or "").strip()
     phone = str(order.get("guest_phone") or "").strip()
     if name:
-        lines.append(f"旅客: {name}")
+        lines.append(f"旅客: {_to_trad(name)}")
     if phone:
         lines.append(f"手機: {phone}")
+    prices = [p for p in order.get("prices") or [] if isinstance(p, dict)]
+    price_map = {}
+    for p in prices:
+        price_map.setdefault((str(p.get("date") or ""), str(p.get("room") or "")), p)
     for r in order.get("rooms") or []:
         if not isinstance(r, dict):
             continue
-        names = "、".join(str(n).strip() for n in (r.get("room_names") or []) if str(n).strip())
         d = str(r.get("date") or "").strip()
-        if names or d:
-            lines.append(f"{d}  {names}".strip())
+        names = [str(n).strip() for n in (r.get("room_names") or []) if str(n).strip()]
+        if not d and not names:
+            continue
+        lines.append(f"{d}:")
+        for n in names:
+            pt = _price_text(price_map.get((d, n)))
+            nn = _to_trad(n)
+            lines.append(f"  {nn}: {pt}" if pt else f"  {nn}")
+        lines.append("　")  # 日期群組間隔(全形空格)
+    promo = order.get("promotion") or {}
+    promo_on = isinstance(promo, dict) \
+        and bool(promo.get("applied") and promo.get("discount_total"))
+    if price_map or promo_on:
+        if promo_on:
+            lines.append(f"合計: NT${int(promo.get('base_total') or 0):,}")
+            lines.append("——")
+            lines.append(f"適用優惠方案: {_to_trad(_promo_desc(promo))}")
+            lines.append(f"優惠減價: -NT${int(promo.get('discount_total') or 0):,}")
+            lines.append(f"最終價格: NT${int(promo.get('final_total') or 0):,}")
+        else:
+            lines.append(f"合計: NT${_price_total(prices):,}")
+    while lines and lines[-1] == "　":
+        lines.pop()
     return lines
 
 

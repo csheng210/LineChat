@@ -5,7 +5,7 @@ room_query_info_agent 狀態4(無日期 + 有房型名)專用: 用該房詳情�
 每張卡一頁照片:
     header: AI客服回覆 + 房名 + 房間照片 x/N
     body:   一張全幅照片(20:13 cover)
-    footer: 「查看房間詳情」uri 按鈕 -> 詳情頁(有 detail_url 才加)
+    footer: 「我要訂這間」message 按鈕(發出「我要線上訂房 {房名}」)+`n          「查看房間詳情」uri 按鈕(有 detail_url 才加)
 照片非 https(LINE flex 圖需 https)或清單空 -> None, 呼叫端降級其他卡片。
 
 render() 介面與 formats/ 其他模組一致:
@@ -47,6 +47,11 @@ def _photo_bubble(url: str, name: str, idx: int, total: int,
     body = [{"type": "image", "url": url, "size": "full",
              "aspectRatio": "20:13", "aspectMode": "cover"}]
     footer = []
+    if name:
+        # 「我要訂這間」: 客人點選後發出「我要線上訂房 {房名}」(線上訂房分類)
+        footer.append({"type": "button", "style": "primary",
+                       "action": {"type": "message", "label": "我要訂這間",
+                                  "text": f"我要線上訂房 {name}"}})
     if detail_url:
         footer.append({"type": "button", "style": "primary",
                        "action": {"type": "uri", "label": _DETAIL_LABEL,

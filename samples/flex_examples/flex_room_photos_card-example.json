@@ -53,6 +53,15 @@
               "type": "button",
               "style": "primary",
               "action": {
+                "type": "message",
+                "label": "我要訂這間",
+                "text": "我要線上訂房 馬公海景四人房"
+              }
+            },
+            {
+              "type": "button",
+              "style": "primary",
+              "action": {
                 "type": "uri",
                 "label": "查看房間詳情",
                 "uri": "https://www.summer-blue.com/product/item/?pdid=1"
@@ -110,6 +119,15 @@
               "type": "button",
               "style": "primary",
               "action": {
+                "type": "message",
+                "label": "我要訂這間",
+                "text": "我要線上訂房 馬公海景四人房"
+              }
+            },
+            {
+              "type": "button",
+              "style": "primary",
+              "action": {
                 "type": "uri",
                 "label": "查看房間詳情",
                 "uri": "https://www.summer-blue.com/product/item/?pdid=1"
@@ -163,6 +181,15 @@
           "layout": "vertical",
           "spacing": "sm",
           "contents": [
+            {
+              "type": "button",
+              "style": "primary",
+              "action": {
+                "type": "message",
+                "label": "我要訂這間",
+                "text": "我要線上訂房 馬公海景四人房"
+              }
+            },
             {
               "type": "button",
               "style": "primary",
