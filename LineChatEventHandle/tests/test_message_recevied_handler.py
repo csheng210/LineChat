@@ -771,6 +771,42 @@ class TestBookingDeferOverride(unittest.TestCase):
         self.assertIs(mrh._booking_defer_override(result, refs), result)
 
 
+class TestBookingSuccessOverride(unittest.TestCase):
+    """狀態3(訂房成功): 建議回覆直接用 agent 定稿文字 + 透傳 booking/deposit/report2。"""
+
+    def test_override_with_booked_ref(self):
+        refs = [{"origin": "agent", "agent_state": "book",
+                 "text": "🎉 訂位成功！以下是您的訂購資訊：",
+                 "booking": {"ok": True, "demands": []},
+                 "deposit": {"deposit": 900, "deadline": "2027-06-08"},
+                 "report2": "訂金與匯款資訊說明"}]
+        result = {"reply": "LLM 改寫版", "basis": []}
+        out = mrh._booking_success_override(result, refs)
+        self.assertEqual(out["reply"], "🎉 訂位成功！以下是您的訂購資訊：")
+        self.assertEqual(out["booking"]["ok"], True)
+        self.assertEqual(out["deposit"]["deposit"], 900)
+        self.assertEqual(out["report2"], "訂金與匯款資訊說明")
+        self.assertIn("booking success: 建議回覆用 agent 定稿文字", out["basis"])
+        self.assertEqual(result["reply"], "LLM 改寫版")  # 原 result 不改
+
+    def test_booking_not_ok_untouched(self):
+        refs = [{"origin": "agent", "agent_state": "book", "text": "x",
+                 "booking": {"ok": False}}]
+        result = {"reply": "abc"}
+        self.assertIs(mrh._booking_success_override(result, refs), result)
+
+    def test_no_booking_field_untouched(self):
+        refs = [{"origin": "agent", "agent_state": "book", "text": "x"}]
+        result = {"reply": "abc"}
+        self.assertIs(mrh._booking_success_override(result, refs), result)
+
+    def test_empty_text_untouched(self):
+        refs = [{"origin": "agent", "agent_state": "book", "text": "",
+                 "booking": {"ok": True}}]
+        result = {"reply": "abc"}
+        self.assertIs(mrh._booking_success_override(result, refs), result)
+
+
 class TestQueryInfoGuard(unittest.TestCase):
     """第 2 類護欄: 民宿選擇卡按鈕文字/民宿名+空房關鍵字 釘住第 2 類。"""
 

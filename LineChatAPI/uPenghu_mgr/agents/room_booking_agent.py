@@ -9,7 +9,7 @@
         完整但未確認       -> 狀態2 confirm (先前置空房檢查: 全部有空 -> 訂單確認
         摘要, 帶【訂單確認】標記; 有房間被訂走/不足 -> 改回「已被訂走 +
         其他可訂建議」(state=unavailable, 不帶標記); 查詢失敗 fail-open 走原流程)
-        完整且已確認       -> 狀態3 book    (執行線上訂購; 過渡期回訂位成功)
+    完整且已確認       -> 狀態3 book    (執行線上訂購: 呼叫 LineChatActions 建需求單)
     -> END
 
 無狀態設計: 每次把整段聊天紀錄(chat_text 或 prompt)傳進來, 從對話重抽欄位,
@@ -22,9 +22,10 @@ from __future__ import annotations
 import datetime as _dt
 import json
 import re
+import sys
 from typing import TypedDict
 
-from ..agent_tools.promotion_tools import apply_promotions
+from ..agent_tools.promotion_tools import apply_promotions, rule_discounts
 from ..agent_tools.room_tools import collect_room_rows
 from ..libs.llm import build_llm
 
@@ -65,6 +66,9 @@ class BookingState(TypedDict, total=False):
     conversation: str      # 整段聊天紀錄(外部带入; 無狀態, 每次重抽)
     guest_name: str        # 旅客大名
     guest_phone: str       # 手機
+    adults: int            # 大人民數 (0=未報; 下訂時以房型人數為備援)
+    children: int          # 小孩人數 (0=未報)
+    babies: int            # 嬰兒人數 (0=未報)
     rooms: list            # [{"date": "2027-05-01", "room_names": ["海鷗陽台雙人房"]}]
     last_customer_says: str  # 客人最後一句純文字(供確認性判定)
     force_fallback: bool   # True 跳過 LLM 抽取(規則式)
@@ -74,6 +78,9 @@ class BookingState(TypedDict, total=False):
     missing: list          # 狀態1: 缺哪些欄位
     vacancy: dict          # 狀態2: 空房前置檢查結果(check_booking_availability)
     vacancy_ok: bool       # 狀態2: 空房檢查通過(True/查詢失敗 fail-open)/False=有房間被訂走
+    booking: dict          # 狀態3: line_demand_insert 結果明細(除錯/卡片用)
+    report2: str           # 狀態3: 第二則(訂金與匯款說明純文字; 帳號可長按複製)
+    deposit: dict          # 狀態3: 訂金資訊 {base_total, discount_total, final_total, deposit, deadline}
     promotion: dict        # 狀態2: 優惠方案套用結果(apply_promotions; 全部有空時)
     reply: str             # 各狀態產出的回覆文字
 
@@ -184,6 +191,8 @@ def _narrow_to_latest_request(rooms: list, last_says: str,
 _EXTRACT_SYSTEM = (
     "你是訂房資料抽取助理。從對話內容抽出訂房資訊, 只輸出 JSON(不要圍欄或其他文字):\n"
     '{"guest_name": "旅客大名或空字串", "guest_phone": "手機或空字串",\n'
+    ' "adults": "大人民數(整數, 未報給 0)", "children": "小孩人數(整數, 未報給 0)",\n'
+    ' "babies": "嬰兒人數(整數, 未報給 0)",\n'
     ' "rooms": [{"date": "YYYY-MM-DD", "room_names": ["房型名", ...]}],\n'
     ' "last_customer_says": "客人最後一句純文字"}\n'
     "規則:\n"
@@ -193,6 +202,8 @@ _EXTRACT_SYSTEM = (
     "4. 若對話中有多筆訂房請求(先前已報過其他日期/房型的舊訂單), "
        "只抽客人最新一次提出的訂房內容, 忽略更早的歷史訂單。\n"
     "5. last_customer_says = 對話中客人(非民宿方)最後發送的一則訊息文字。\n"
+    "6. adults/children/babies = 客人明確說過的成人/小孩/嬰兒人數(例「2大1小」);\n"
+    "   沒報就給 0, 嚴禁捏造。\n"
 )
 
 
@@ -217,6 +228,31 @@ def _llm_extract(conversation: str, today: _dt.date):
     return data if isinstance(data, dict) else None
 
 
+def _extract_party(text: str):
+    """規則式抽人數 -> (adults, children, babies); 沒報 = 0。"""
+    text = str(text or "")
+    m = re.search(r"(\d+)\s*大\s*(\d+)\s*小(?:\s*(\d+)\s*嬰)?", text)
+    if m:
+        return int(m.group(1)), int(m.group(2)), int(m.group(3) or 0)
+
+    def _n(noun: str) -> int:
+        # 名詞前/後兩種語序都收: "3位大人" / "大人4位"
+        m = (re.search(rf"(\d+)\s*[位个個]?\s*{noun}", text)
+             or re.search(rf"{noun}\s*[位个個]?\s*(\d+)", text))
+        return int(m.group(1)) if m else 0
+
+    return _n("大人"), _n("小孩"), _n("嬰兒")
+
+
+def _as_int(v) -> int:
+    """寬鬆轉正整數; 空字串/非法 -> 0。"""
+    try:
+        n = int(str(v).strip())
+        return n if n > 0 else 0
+    except (TypeError, ValueError):
+        return 0
+
+
 def _rule_extract(conversation: str, today: _dt.date):
     """規則式備援抽取(不依賴模型): 電話/日期/姓名線索。"""
     text = str(conversation or "")
@@ -227,8 +263,10 @@ def _rule_extract(conversation: str, today: _dt.date):
         name = nm.group(1).strip()
     rooms = [{"date": dt.isoformat(), "room_names": []}
              for dt in _extract_dates(text, today)]
+    adults, children, babies = _extract_party(text)
     return {"guest_name": name, "guest_phone": pm.group(0) if pm else "",
-            "rooms": rooms, "last_customer_says": ""}
+            "rooms": rooms, "last_customer_says": "",
+            "adults": adults, "children": children, "babies": babies}
 
 
 def _extract(conversation: str, force_fallback: bool = False,
@@ -390,7 +428,7 @@ def check_booking_availability(rooms, *, collect=None) -> dict:
             unknown.append({"date": d, "room": n})
             continue
         prices.append({"date": d, "room": n,
-                       "price": str(row.get("PriceNet") or ""),
+                       "price": _display_price(row),
                        "price_name": str(row.get("PriceName") or "")})
         cp = str(row.get("CPName") or "")
         if cp and cp not in hotels:
@@ -417,7 +455,7 @@ def check_booking_availability(rooms, *, collect=None) -> dict:
                                     "hotel": str(r.get("CPName") or ""),
                                     "room": str(r.get("PDName") or ""),
                                     "available": int(r.get("NowPdCount") or 0),
-                                    "price": str(r.get("PriceNet") or "")})
+                                    "price": _display_price(r)})
     return {"checked": True, "ok": ok, "error": "", "unavailable": unavailable,
             "unknown": unknown, "suggestions": suggestions, "prices": prices}
 
@@ -532,6 +570,15 @@ def _order_summary(state: BookingState) -> str:
     """訂單摘要文字(狀態2/3 共用): 姓名/電話/逐日房間(日期分組) + 合計/優惠/最終價格。"""
     lines = [f"旅客: {_to_trad(state.get('guest_name', ''))}",
              f"手機: {state.get('guest_phone', '')}", "訂房內容:"]
+    party = []
+    if state.get("adults"):
+        party.append(f"{state['adults']}大人")
+    if state.get("children"):
+        party.append(f"{state['children']}小孩")
+    if state.get("babies"):
+        party.append(f"{state['babies']}嬰兒")
+    if party:
+        lines.insert(2, "人數: " + "、".join(party))
     price_map = _vacancy_price_map(state)
     promo = state.get("promotion") or {}
     promo_on = bool(promo.get("applied") and promo.get("discount_total"))
@@ -577,6 +624,9 @@ def node_extract(state: BookingState) -> dict:
     state.update({
         "guest_name": str(data.get("guest_name") or "").strip(),
         "guest_phone": str(data.get("guest_phone") or "").strip(),
+        "adults": _as_int(data.get("adults")),
+        "children": _as_int(data.get("children")),
+        "babies": _as_int(data.get("babies")),
         "rooms": [{"date": d, "room_names": ns} for d, ns in sorted(merged.items())],
         "last_customer_says": str(data.get("last_customer_says") or "").strip(),
     })
@@ -667,16 +717,292 @@ def node_defer(state: BookingState) -> dict:
     return state
 
 
-def execute_booking(state: BookingState) -> dict:
-    """狀態3: 執行線上訂購。
+# ---------- 狀態3: 線上訂購(LineChatActions/src/mgr/line_demand_insert.py) ----------
 
-    TODO: 往後換成系統 API 呼叫直接訂購(端點/參數待提供); 目前過渡期
-    只回覆訂位成功 + 訂購摘要。換 API 時只動這個函式, 圖結構不動。
+_DEMAND_TIMEOUT = 180  # 叫價子程序時限(秒)
+
+
+def _repo_root():
+    """LineChat repo 根 (…/LineChat/LineChatAPI/uPenghu_mgr/agents/本檔 -> parents[3])。"""
+    from pathlib import Path
+    return Path(__file__).resolve().parents[3]
+
+
+def _demand_cmd():
+    """(python 執行檔, 腳本路徑); 可用環境變數 LINE_DEMAND_PYTHON/LINE_DEMAND_SCRIPT 覆寫。"""
+    import os
+    from pathlib import Path
+    py = os.environ.get("LINE_DEMAND_PYTHON") or str(
+        _repo_root() / "LineChatActions" / ".venv" / "Scripts" / "python.exe")
+    script = os.environ.get("LINE_DEMAND_SCRIPT") or str(
+        _repo_root() / "LineChatActions" / "src" / "mgr" / "line_demand_insert.py")
+    return py, script
+
+
+def call_line_demand_insert(order: dict, *, timeout: int = _DEMAND_TIMEOUT) -> dict:
+    """spawn LineChatActions 的 .venv python 跑 line_demand_insert.py --json。
+
+    order 與 insert_demand() 同結構 (name/tel/rooms/adults/children/babies/source)。
+    回傳解析後的 result dict; 子程序失敗/逾時/輸出不可解析時擲 RuntimeError。
     """
-    state["reply"] = (
-        "🎉 訂位成功！以下是您的訂購資訊：\n\n"
-        f"{_order_summary(state)}\n\n"
-        "感謝您的訂購，歡迎再次與我們聯繫！")
+    import json as _json
+    import subprocess
+    py, script = _demand_cmd()
+    cmd = [py, script, "--json",
+           "--rooms-json", _json.dumps(order.get("rooms") or [], ensure_ascii=False),
+           "--name", str(order.get("name") or ""),
+           "--tel", str(order.get("tel") or ""),
+           "--adults", str(int(order.get("adults") or 0)),
+           "--children", str(int(order.get("children") or 0)),
+           "--babies", str(int(order.get("babies") or 0)),
+           "--source", str(order.get("source") or "LINE")]
+    if order.get("memo"):
+        cmd += ["--memo", str(order["memo"])]
+    promo = order.get("promotion") or {}
+    if promo.get("discounts"):
+        cmd += ["--promotion-json", _json.dumps(promo, ensure_ascii=False)]
+    proc = subprocess.run(cmd, capture_output=True, timeout=timeout)
+    out = (proc.stdout or b"").decode("utf-8", "replace")
+    s, e = out.find("{"), out.rfind("}")
+    if s < 0 or e <= s:
+        err = (proc.stderr or b"").decode("utf-8", "replace").strip()
+        raise RuntimeError(f"line_demand_insert 無 JSON 輸出 (rc={proc.returncode}): {err[:300]}")
+    return _json.loads(out[s:e + 1])
+
+
+def _demand_order(state: BookingState) -> dict:
+    """BookingState -> line_demand_insert 的 order (逐日逐房展開成平鋪 rooms)。"""
+    rooms = [{"date": str(r.get("date") or ""), "room_name": str(n), "qty": 1}
+             for r in state.get("rooms") or [] if isinstance(r, dict)
+             for n in (r.get("room_names") or []) if str(n).strip()]
+    order = {"name": str(state.get("guest_name") or ""),
+             "tel": str(state.get("guest_phone") or ""),
+             "rooms": rooms,
+             "adults": int(state.get("adults") or 0),
+             "children": int(state.get("children") or 0),
+             "babies": int(state.get("babies") or 0),
+             "source": "LINE"}
+    # 續住優惠: 確定性 rule_discounts(不問模型); 無空房檢查價格時現查
+    # (狀態3 重新起跑時 state 沒帶 vacancy); 算失敗 -> 不折, 不挡建單。
+    prices = (state.get("vacancy") or {}).get("prices") or []
+    discounts = []
+    try:
+        if not prices:
+            prices = check_booking_availability(
+                state.get("rooms") or []).get("prices") or []
+        discounts = rule_discounts(state.get("rooms") or [], prices)
+    except Exception as exc:  # noqa: BLE001
+        print(f"[room_booking_agent] 優惠規則計算失敗: {exc}", file=sys.stderr)
+    if prices and not (state.get("vacancy") or {}).get("prices"):
+        # 價格帶進 state: 狀態3 定稿回覆(訂房內容/合計/訂金)共用同一基準
+        state.setdefault("vacancy", {})["prices"] = prices
+    if discounts:
+        order["promotion"] = {"discounts": discounts}
+    return order
+
+
+# ---------- 狀態3 定稿回覆: 訂房內容 + 訂金與匯款 ----------
+
+# 訂金與匯款(三家民宿共用同一帳號; 見 reference/03-訂房須知與付款與取消訂房.md)。
+_DEPOSIT_RATIO = 0.3       # 訂金 = 最終合計 x 30%
+_DEPOSIT_DAYS = 3          # 三日內匯款(不含訂房當日)
+_DEPOSIT_ACCOUNT = ("郵局代號: 700\n"
+                    "帳號: 0241006-1376988\n"
+                    "戶名: 陳建聖\n"
+                    "ATM轉帳: 700-0241006-1376988")
+
+
+def _display_price(row: dict) -> str:
+    """mgr 空房列 -> 客人顯示單價: PriceSpecial 優先, 0/空白退回 PriceNet。"""
+    ps = str((row or {}).get("PriceSpecial") or "").strip().replace(",", "")
+    if ps.isdigit() and int(ps) > 0:
+        return ps
+    return str((row or {}).get("PriceNet") or "")
+
+
+def _floor_hundred(x) -> int:
+    """無条件捨去至百位(1234 -> 1200); 非數字 -> 0。"""
+    try:
+        return int(float(x) // 100) * 100
+    except (TypeError, ValueError):
+        return 0
+
+
+def _promo_name(discounts: list) -> str:
+    """折價列 -> 規則名去重組合('優惠:' 顯示用)。"""
+    names = []
+    for d in discounts or []:
+        if isinstance(d, dict):
+            nm = str(d.get("rule_name") or "").strip()
+            if nm and nm not in names:
+                names.append(nm)
+    return "、".join(names) or "優惠方案"
+
+
+def _discount_units(row: dict) -> int:
+    """折價列 -> 顯示倍數(折價夜數 x 間數, 與 mgr ConfirmCount 一致)。"""
+    per = int(row.get("per") or 0)
+    nights = int(row.get("nights") or 0)
+    if per > 0 and nights > 0:
+        return nights * max(1, int(row.get("qty") or 1))
+    return max(1, int(row.get("qty") or 1))
+
+
+def _deposit_info(state: BookingState, order: dict) -> dict:
+    """訂金資訊: 最終合計(PriceSpecial, 已折) -> x30% 無条件捨去至百位;
+    期限 = 訂桶日+3日(三日內, 不含訂房當日)。"""
+    price_map = _vacancy_price_map(state)
+    base = 0
+    for r in state.get("rooms") or []:
+        if not isinstance(r, dict):
+            continue
+        d = str(r.get("date") or "")
+        for n in r.get("room_names") or []:
+            p = price_map.get((d, str(n)))
+            if isinstance(p, dict):
+                raw = str(p.get("price") or "").replace(",", "").strip()
+                if raw.isdigit():
+                    base += int(raw)
+    disc = sum(int(d.get("discount") or 0)
+               for d in (order.get("promotion") or {}).get("discounts") or []
+               if isinstance(d, dict))
+    final = max(0, base - disc)
+    deadline = (_dt.date.today() + _dt.timedelta(days=_DEPOSIT_DAYS)).isoformat()
+    return {"base_total": base, "discount_total": disc, "final_total": final,
+            "deposit": _floor_hundred(final * _DEPOSIT_RATIO), "deadline": deadline}
+
+
+def _deposit_reply(state: BookingState) -> str:
+    """訂金與匯款說明(純文字; 狀態3 第二則訊息; LINE Flex 文字不支援選取複製, 純文字長按可複製帳號)。"""
+    info = state.get("deposit") or {}
+    lines = ["訂金與匯款資訊說明", ""]
+    dep = int(info.get("deposit") or 0)
+    if dep > 0:
+        lines.append("訂金: NT${:,}".format(dep)
+                     + "(最終合計 NT${:,} 的 30%)".format(int(info.get("final_total") or 0)))
+    if info.get("deadline"):
+        lines.append("匯款期限: {}(三日內, 不含訂房當日)".format(info["deadline"]))
+    lines += ["", _DEPOSIT_ACCOUNT, "",
+              "匯款後也記得通知我們匯款資訊喔~ 謝謝"]
+    return "\n".join(lines)
+
+
+def _success_report(state: BookingState, order: dict, result: dict) -> str:
+    """狀態3 全部成功 -> 訂房內容訊息(定稿: 逐日房/價, 優惠列, 合計=最終價格)。
+
+    跨多家民宿(demands 多於一家 cpname)時逐列標民宿名稱。
+    """
+    lines = ["🎉 訂位成功！以下是您的訂購資訊：", ""]
+    lines.append("旅客: {}".format(_to_trad(state.get("guest_name", ""))))
+    if state.get("guest_phone"):
+        lines.append("手機: {}".format(state.get("guest_phone", "")))
+    party = []
+    if state.get("adults"):
+        party.append("{}大人".format(state["adults"]))
+    if state.get("children"):
+        party.append("{}小孩".format(state["children"]))
+    if state.get("babies"):
+        party.append("{}嬰兒".format(state["babies"]))
+    if party:
+        lines.insert(2, "人數: " + "、".join(party))
+    booked = [d for d in (result.get("demands") or []) if isinstance(d, dict)
+              and d.get("status") == "booked"]
+    multi = len({str(d.get("cpname") or "") for d in booked}) > 1
+    hotel_map: dict = {}
+    if multi:
+        for d in booked:  # (日期, 房名) -> 民宿名(需求單 rooms), 訂房內容標註用
+            cp = str(d.get("cpname") or "")
+            for r in d.get("rooms") or []:
+                if isinstance(r, dict):
+                    hotel_map[(str(r.get("date") or "")[:10],
+                               _norm_name(r.get("pdname")))] = cp
+    price_map = _vacancy_price_map(state)
+    lines.append("")
+    lines.append("訂房內容:")
+    cur = None
+    for r in state.get("rooms") or []:
+        if not isinstance(r, dict):
+            continue
+        d = str(r.get("date") or "")
+        if d != cur:
+            lines.append("{}:".format(d))
+            cur = d
+        for n in r.get("room_names") or []:
+            nn = _to_trad(n)
+            if multi:
+                h = hotel_map.get((d, _norm_name(n)), "")
+                if h:
+                    nn = "{} {}".format(_to_trad(h), nn)
+            pt = _price_text(price_map.get((d, str(n))))
+            lines.append("  {}: {}".format(nn, pt.strip()) if pt else "  {}".format(nn))
+    discounts = [d for d in (order.get("promotion") or {}).get("discounts") or []
+                 if isinstance(d, dict)]
+    disc_total = sum(int(d.get("discount") or 0) for d in discounts)
+    base = 0
+    for r in state.get("rooms") or []:
+        if not isinstance(r, dict):
+            continue
+        d = str(r.get("date") or "")
+        for n in r.get("room_names") or []:
+            p = price_map.get((d, str(n)))
+            if isinstance(p, dict):
+                raw = str(p.get("price") or "").replace(",", "").strip()
+                if raw.isdigit():
+                    base += int(raw)
+    if price_map or disc_total > 0:
+        lines.append("")
+        if disc_total > 0:
+            lines.append("優惠: {}".format(_promo_name(discounts)))
+            for row in discounts:
+                per = int(row.get("per") or 0)
+                amt = int(row.get("discount") or 0)
+                if per > 0:
+                    lines.append("-{:,} × {} = -{:,}".format(per, _discount_units(row), amt))
+                else:
+                    lines.append("折價 = -{:,}".format(amt))
+            lines.append("---")
+            lines.append("合計: NT${:,}".format(max(0, base - disc_total)))
+        else:
+            lines.append("合計: NT${:,}".format(base))
+    return "\n".join(lines).rstrip()
+
+
+def _booking_reply(state: BookingState, result: dict,
+                   order: dict | None = None) -> str:
+    """insert_demand 結果 -> 給客人的回覆 (全部成功=訂位成功+訂金資訊; 否則轉人工)。"""
+    order = order or {}
+    demands = result.get("demands") or []
+    booked = [d for d in demands if d.get("status") == "booked"]
+    others = [d for d in demands if d.get("status") != "booked"]
+    if booked and not others and not result.get("error"):
+        # 成功: 訂房內容定稿 + 訂金資訊(狀態3 第二則純文字訊息用)
+        state["deposit"] = _deposit_info(state, order)
+        state["report2"] = _deposit_reply(state)
+        return _success_report(state, order, result)
+    lines = ["感謝您的訂房資訊！已為您記錄訂房需求："]
+    if booked:
+        lines += ["", _order_summary(state), "",
+                  "部分資訊需店員再確認(人數/房型)，"]
+    lines.append("盡快由店員與您聯絡完成訂房~")
+    return "\n".join(lines)
+
+
+def execute_booking(state: BookingState) -> dict:
+    """狀態3: 執行線上訂購(呼叫 LineChatActions/src/mgr/line_demand_insert.py)。
+
+    依 cpid 分組建需求單; 客人報的人數超過房型容量/叫價失敗 -> fail-safe
+    回「轉人工協助」(不誤報成功)。結果明細存 state["booking"]。
+    """
+    order = _demand_order(state)
+    try:
+        result = call_line_demand_insert(order)
+    except Exception as exc:  # noqa: BLE001 - 叫價失敗 -> 轉人工
+        print(f"[room_booking_agent] line_demand_insert 呼叫失敗: {exc}", file=sys.stderr)
+        result = {"ok": False, "error": str(exc), "demands": []}
+    state["booking"] = result
+    state["reply"] = _booking_reply(state, result, order)
+    state.setdefault("report2", "")
+    state.setdefault("deposit", {})
     return state
 
 
@@ -725,6 +1051,9 @@ def run_detail(prompt: str, *, chat_text: str = "", force_fallback: bool = False
     def _order(s: dict) -> dict:
         return {"guest_name": str(s.get("guest_name") or ""),
                 "guest_phone": str(s.get("guest_phone") or ""),
+                "adults": int(s.get("adults") or 0),
+                "children": int(s.get("children") or 0),
+                "babies": int(s.get("babies") or 0),
                 "rooms": s.get("rooms") or [],
                 "prices": (s.get("vacancy") or {}).get("prices") or [],
                 "promotion": s.get("promotion") or {}}
@@ -744,7 +1073,10 @@ def run_detail(prompt: str, *, chat_text: str = "", force_fallback: bool = False
             else:
                 st = "confirm"
             return {"state": st, "report": reply, "order": _order(result),
-                    "vacancy": result.get("vacancy") or {}}
+                    "vacancy": result.get("vacancy") or {},
+                    "booking": result.get("booking") or {},
+                    "report2": str(result.get("report2") or ""),
+                    "deposit": result.get("deposit") or {}}
     except Exception as exc:  # noqa: BLE001 - 模型/圖失敗 -> 規則式缺項回覆
         state.update({"conversation": conversation})
         try:

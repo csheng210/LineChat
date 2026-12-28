@@ -94,6 +94,23 @@ class BookingState(TypedDict):
 - 有價格時附 `合計: NT$X`; 優惠套用成功時依序附 `——` / `適用優惠方案: 優惠說明`
   (LLM note 優先, 缺則規則名) / `優惠減價: -NT$X` / `最終價格: NT$X`(order.promotion)。
 - 有價格但無優惠 -> 只顯示 `合計: NT$X`。
+
+### 下訂時續住優惠過帳(rule_discounts + MainProductBookingSub)
+
+- `_demand_order()` 以 `promotion_tools.rule_discounts()` 計算折價列(確定性, 不問模型):
+  連續 >=2 晚且符合規則 -> `[{room, rule_id, rule_name, qty, discount, bk_date}]`;
+  qty = 同日同房名最大出現數(間數); discount = 每間每晚折數 x 折價夜數 x qty
+  (兩晚規則跳過第一晚 -> 300; 四晚 -> 1200); bk_date = 被折夜日期
+  (skip_first_night -> 第二晚; 否則第一晚)。
+- 價格來源 `state["vacancy"]["prices"]`; 狀態3 重新起跑沒帶 vacancy 時現查空房;
+  計算失敗 -> 不折, 不挡建單(fail-open)。
+- `call_line_demand_insert()` 以 `--promotion-json` 帶入; `line_demand_insert.py`
+  住房訂房完成後查 pdtypeid=4 目錄(「續住優惠」產品), 依(產品, BKDate)合併負價列,
+  POST `/demand/MainProductBookingSub`(Price=-300 每間每晚折價單價,
+  ConfirmCount=折價夜數x間數, OuterBuy="-1");
+  過帳失敗 -> 備註補記「優惠 NT$X 入帳失敗, 待人工補記」(單已建成, 不回滾)。
+- 這輪只做「續住優惠」對應; 其他優惠類型仍由人工處理。
+
 ## 4. 判定規則
 
 ### 客戶輸入完整性(complete)
@@ -128,18 +145,28 @@ class BookingState(TypedDict):
 - 輸出以 `【訂單確認】` 標記開頭 + 請客戶確認。
 - -> END。
 
-### 狀態3:執行線上訂購(過渡期)
+### 狀態3:執行線上訂購(line_demand_insert)
 
-- 目前:直接回覆「訂位成功」+ 訂購摘要。
-- 實作上獨立一個函式:
-
-```python
-def execute_booking(state: BookingState) -> dict:
-    """TODO: 往後換成系統 API 呼叫直接訂購; 過渡期只回訂位成功+摘要。"""
-    ...
-```
-
-未来換 API 時只動這個函式,圖結構不動。
+- 呼叫 `LineChatActions/src/mgr/line_demand_insert.py`(`call_line_demand_insert()`,
+  subprocess + `--json`, 用 LineChatActions `.venv` 的 python; 可用環境變數
+  `LINE_DEMAND_PYTHON`/`LINE_DEMAND_SCRIPT` 覆寫路徑):在 mgr125 建「同業需求單」
+  (含住房訂房), 依 cpid 分組、每家民宿各建一張需求單。
+- 人數:extract 階段抽 adults/children/babies(LLM 主路徑 + 規則備援「2大1小」);
+  未報時由 line_demand_insert 以房型人數備援(二人房=2/四人房=4, 解析不到預設 2);
+  客人報的大人數 > 房型容量 -> 建待處理單(status=manual)轉人工協助。
+- 同業訂購 OuterBuy = -1(顧客自訂; mgr125 無 LINE 選項); 備註預設 `[線上訂房] LINE`。
+- Fail-safe: 叫價失敗/逾時/部分失敗 -> 回「轉人工協助」話術, 不誤報成功;
+  結果明細存 `state["booking"]`(run_detail 的 `booking` 欄一併輸出)。
+- **全部成功時回覆分兩部分**(定稿文字, 上游不再經 LLM 改寫):
+  1. `report` 訂房內容: 逐日 房名: 單價; 優惠列 `-300 × 折價夜數x間數 = -總折價`;
+     `---`; `合計: 最終價格(已折)`。跨多家民宿時逐列標民宿名稱。
+  2. `report2` + `deposit` 訂金與匯款: 訂金 = 最終合計 x 30% **無条件捨去至百位**
+     (1260 -> 1200); 期限 = 訂房日+3日(三日內, 不含訂房當日); 帳號三家共用
+     (郵局 700-0241006-1376988/陳建聖)。上游 EventHandle 以 `report2` **純文字訊息**
+     送出第二則(LINE Flex 卡片文字不支援選取複製, Flex schema 亦無 `copyable` 欄位,
+     2026-12-28 實測; 純文字長按可複製帳號)。QR code 圖待提供後以獨立圖片訊息補送;
+     直回失敗(reply token 失效)時改以 LINE push 端點補送。
+- 顯示/合計價格基準: **PriceSpecial 優先**, 0/空白退回 PriceNet(`_display_price`)。
 
 ## 6. 無狀態設計(已定稿)
 
@@ -174,7 +201,7 @@ def execute_booking(state: BookingState) -> dict:
 
 ## 10. TODO(往後)
 
-- [ ] 狀態3 `execute_booking()` 接系統 API 直接訂購(端點/參數待提供)。
+- [x] 狀態3 `execute_booking()` 接 `LineChatActions/src/mgr/line_demand_insert.py`(2026-12-28)。
 - [ ] 空房查詢類別重新安排後,maps.json 把 `room_agent` 掛到新類別。
 
 ## 更新(2026-12-27):狀態輸出精簡 + 訂單確認 Flex 卡片

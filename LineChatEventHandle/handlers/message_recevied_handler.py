@@ -373,6 +373,34 @@ def _booking_defer_override(result, refs):
     return result
 
 
+def _booking_success_override(result, refs):
+    """狀態3 訂房成功: agent 定稿文字(含金額/合計/優惠列)是數字定稿, 不能被
+    第二回模型改寫; booking.ok=True 時建議回覆直接用 agent report, 並透傳
+    booking/deposit/report2 給下游湊第二則(訂金與匯款卡片)。"""
+    for r in refs or []:
+        if not isinstance(r, dict) or r.get("agent_state") != "book":
+            continue
+        b = r.get("booking")
+        if not isinstance(b, dict) or not b.get("ok"):
+            continue
+        text = str(r.get("text") or "").strip()
+        if not text:
+            continue
+        out = dict(result or {})
+        out["reply"] = text
+        out["booking"] = b
+        if isinstance(r.get("deposit"), dict):
+            out["deposit"] = r["deposit"]
+        if str(r.get("report2") or "").strip():
+            out["report2"] = str(r["report2"])
+        basis = list(out.get("basis") or [])
+        basis.append("booking success: 建議回覆用 agent 定稿文字")
+        out["basis"] = basis
+        print("[reply-suggest] booking success -> 建議回覆改用 agent 定稿文字")
+        return out
+    return result
+
+
 def _pending_is_last_msg(chat_path, person, pending):
     """歷史檔最後一則訊息是否就是客人這則 pending(sender==person 且內容相同)。"""
     try:
@@ -492,6 +520,8 @@ def _two_round_suggest(mod, anlz, hotel, person, content, *, chat_dir, rag_dir, 
     )
     # 狀態4(defer): 模型改寫會失真(例「已幫您取消」), 直接用 agent 定稿文字
     result = _booking_defer_override(result, refs)
+    # 狀態3(訂房成功): 金額/合計是定稿數字, 同樣直接用 agent 文字
+    result = _booking_success_override(result, refs)
     return result, classification, pending, refs
 
 
@@ -745,6 +775,9 @@ class MessageReceviedHandler(TopicHandler):
                 "reply_token": item.get("reply_token", ""),
                 "user_id": item.get("user_id", ""),
                 "error": result.get("error"),
+                "booking": result.get("booking"),
+                "deposit": result.get("deposit"),
+                "report2": result.get("report2", ""),
                 "flex": _build_flex(refs, person, pending, hotel, result.get("reply", "")),
             })
             cats = ", ".join(str(c.get("category")) for c in classification) or "(無分類)"

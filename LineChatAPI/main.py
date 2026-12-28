@@ -133,7 +133,8 @@ def room_report(req: OrderReportRequest):
 def room_booking(req: BookingReportRequest):
     d = upenghu_lib.room_booking_detail(req.prompt, req.chat_text, req.fallback)
     return {"report": d.get("report", ""), "state": d.get("state", ""),
-            "order": d.get("order") or {}}
+            "order": d.get("order") or {}, "booking": d.get("booking") or {},
+            "report2": d.get("report2", ""), "deposit": d.get("deposit") or {}}
 
 
 @app.post("/api/room/query-info")

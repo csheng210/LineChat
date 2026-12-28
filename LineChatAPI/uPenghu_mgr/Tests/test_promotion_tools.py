@@ -135,5 +135,56 @@ class TestApplyPromotions(unittest.TestCase):
         self.assertEqual(out["discount_total"], 300)
 
 
+class TestRuleDiscounts(unittest.TestCase):
+    """rule_discounts: 確定性折價列(無 LLM; LINE 建單過帳續住優惠用)。"""
+
+    def test_two_nights(self):
+        out = pt.rule_discounts(_ROOMS_2N, _PRICES_2N)
+        self.assertEqual(len(out), 1)
+        d = out[0]
+        self.assertEqual(d["rule_id"], "two_nights_minus_300")
+        self.assertEqual(d["qty"], 1)
+        self.assertEqual(d["discount"], 300)          # 跳過第一晚: 300 x 1 晚 x 1 間
+        self.assertEqual(d["per"], 300)
+        self.assertEqual(d["nights"], 1)
+        self.assertEqual(d["per"], 300)
+        self.assertEqual(d["nights"], 1)
+        self.assertEqual(d["bk_date"], "2027-05-02")  # 被折夜 = 第二晚
+
+    def test_four_nights(self):
+        rooms = [{"date": f"2027-05-0{i}", "room_names": ["海豚陽台二人房"]}
+                 for i in range(1, 5)]
+        prices = [{"date": f"2027-05-0{i}", "room": "海豚陽台二人房",
+                   "price": "1700", "price_name": "淡季"} for i in range(1, 5)]
+        out = pt.rule_discounts(rooms, prices)
+        self.assertEqual(out[0]["rule_id"], "three_plus_nights_minus_300")
+        self.assertEqual(out[0]["discount"], 1200)    # 300 x 4 晚 x 1 間
+        self.assertEqual(out[0]["per"], 300)
+        self.assertEqual(out[0]["nights"], 4)
+        self.assertEqual(out[0]["per"], 300)
+        self.assertEqual(out[0]["nights"], 4)
+        self.assertEqual(out[0]["bk_date"], "2027-05-01")  # 不跳 -> 第一晚
+
+    def test_two_rooms_qty(self):
+        two = ["海豚陽台二人房", "海豚陽台二人房"]
+        rooms = [{"date": "2027-05-01", "room_names": two},
+                 {"date": "2027-05-02", "room_names": two}]
+        out = pt.rule_discounts(rooms, _PRICES_2N)
+        self.assertEqual(out[0]["qty"], 2)
+        self.assertEqual(out[0]["discount"], 600)    # 300 x 1 晚 x 2 間
+
+    def test_not_consecutive(self):
+        rooms = [{"date": "2027-05-01", "room_names": ["海豚陽台二人房"]},
+                 {"date": "2027-05-03", "room_names": ["海豚陽台二人房"]}]
+        prices = [{"date": "2027-05-01", "room": "海豚陽台二人房",
+                   "price": "1700", "price_name": "淡季"},
+                  {"date": "2027-05-03", "room": "海豚陽台二人房",
+                   "price": "1700", "price_name": "淡季"}]
+        self.assertEqual(pt.rule_discounts(rooms, prices), [])
+
+    def test_single_night(self):
+        self.assertEqual(pt.rule_discounts(_ROOMS_2N[:1], _PRICES_2N[:1]), [])
+
+
 if __name__ == "__main__":
     unittest.main()

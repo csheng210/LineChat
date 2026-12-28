@@ -106,6 +106,16 @@ AI 直回客人(`DEBUG_SEND_ONLY_SPECIALUSER=OFF` 回覆所有客人;
 問模型「建議回覆的主體內容是否適用該格式定位」(判準在 `formats/fit_rules.py`);
 不適配、檢查失敗或逾時 -> 降級通用卡片(body=建議回覆)。例: 接送服務問題分到第 5 類,
 但回覆主體是接送而非位置 -> 不套位置卡, 改通用卡片。
+線上訂房**狀態3 訂房成功**(booking.ok): 建議回覆直接用 agent 定稿文字
+(訂房內容: 逐日房/價 + 優惠列 + 合計, 不被第二回模型改寫), 直回客人時湊**兩則訊息**:
+第一則訂房內容 `flex_general_card.py` 卡片(body=agent 定稿文字, 算繪失敗降級純文字)
++ 第二則訂金與匯款 **純文字訊息**(`report2`: 訂金/期限/帳號/通知提示)。
+第二則用純文字的原因: LINE Flex 卡片文字不支援選取複製(Flex schema 也無
+`copyable` 欄位, 2026-12-28 實測 400 unknown field), 純文字訊息長按即可複製匯款帳號;
+匯款 QR code 圖待提供後以獨立圖片訊息補送。部分成功/轉人工不帶訂金訊息。
+**push 補送**: reply token 失效/未帶而直回失敗時, 若有 user_id 改用 LINE push 端點
+(`LINE_PUSH_API_URL`, 同一 channel access token)補送同一組訊息; 管理者通知會標註
+「reply token 失效, 已用 push 補送給客人」。
 `FLEX_ROOM_SUMMARY=ON`(預設)且有第二回建議回覆時, 房況卡片改用**通用卡片**
 以建議回覆作 body(與管理者收到的建議回覆同內容, 避免原始報告過長),
 footer 有訂房網址的民宿會多一個「線上訂房」uri 按鈕(帶入住/離開日期);
@@ -124,13 +134,13 @@ bubble 頭圖可选: 環境變數 `LINE_FLEX_IMAGE_URLS` 或同目錄 `flex_imag
 
 人工處理(最高分類第 12 類/無分類): 不直回 AI 建議回覆, 改走兩步流程 —
 先用 reply token 通知客人「超出 AI 回覆範圍, 轉為人工處理」(不受 DEBUG 開關限制,
-正式環境的客人也會收到), 再發 `[LINE 人工處理]` 通知管理者協助回覆
+正式環境的客人也會收到; reply token 失效/未帶時以 LINE push 端點補送), 再發 `[LINE 人工處理]` 通知管理者協助回覆
 (含 民宿/客戶/最新訊息/最高分類/客人是否已收到轉通知/AI 建議供參考)。
 管理者通知拆成三則 LINE 訊息分別送出(不走 Push API):
 (1) meta 資訊(回覆建議之前的欄位: 民宿/客戶/最新訊息/最高分類/轉通知狀態)、
 (2) 回覆建議(或 AI 建議)內文、(3) reply token 使用紀錄(直回客人/轉通知成敗; 無紀錄不送)。
 管理者通知是人工流程核心, 不受 `ALERT_REPLY_SUGGEST_MGR` 開關控制
-(`ALERT_LINE_RECIPIENT` 有設定就必發); 轉通知失敗(reply token 失效或未帶)時
+(`ALERT_LINE_RECIPIENT` 有設定就必發); 轉通知失敗(reply token 與 push 都失敗)時
 管理者訊息改為「請尽速主動回覆」。
 
 管理者通知採固定通道順序(所有「必須通知管理者」的通知: 回覆建議/人工處理/EPC 告警):

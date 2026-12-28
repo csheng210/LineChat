@@ -6,3 +6,5 @@ pywin32==312
 comtypes==1.4.17
 six==1.17.0
 pillow==13.0.0
+# src/mgr/line_demand_insert.py (mgr125 需求單建單, room_booking_agent 狀態3 用)
+requests>=2.32

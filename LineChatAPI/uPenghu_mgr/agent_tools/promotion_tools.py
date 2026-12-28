@@ -13,6 +13,10 @@ apply_promotions(rooms, prices) 回傳:
      "final_total": int,         # 優惠後總價 = base_total - discount_total
      "details": [{"room", "rule_id", "rule_name", "nights", "discount"}],
      "note": "", "error": ""}    # error: 模型失敗原因(applied=False 時)
+
+rule_discounts(rooms, prices) 為確定性折價路徑(無 LLM): 逐房連續晚數套規則,
+回傳 [{"room", "rule_id", "rule_name", "qty", "discount", "bk_date"}],
+供 LINE 建單(line_demand_insert)過帳「續住優惠」。
 """
 from __future__ import annotations
 
@@ -105,6 +109,71 @@ def _dt_date(iso: str):
         return _dt.date.fromisoformat(str(iso))
     except ValueError:
         return _dt.date.min
+
+
+def _match_rule(promos: dict, nights: int):
+    """(規則檔, 晚數) -> 符合的規則 (min_nights <= 晚數 <= max_nights; max 可為 null=不上限)。"""
+    for rule in (promos or {}).get("rules") or []:
+        if not isinstance(rule, dict):
+            continue
+        lo = _money(rule.get("min_nights"))
+        hi = rule.get("max_nights")
+        hi = _money(hi) if hi is not None else None
+        if nights >= lo and (hi is None or nights <= hi):
+            return rule
+    return None
+
+
+def rule_discounts(rooms, prices) -> list:
+    """明細+規則 -> 確定性折價列 (無 LLM; LINE 建單用)。
+
+    rooms/prices 結構同 room_night_details。回傳
+    [{"room", "rule_id", "rule_name", "qty", "discount", "bk_date"}]:
+      - 只取連續入住 >= 2 晚且符合規則的房;
+      - qty = 同日同房名最大出現數(間數);
+      - discount = 每間每晚折數 x 折價夜數 x qty (兩晚規則跳過第一晚 ->
+        300x1; 四晚規則 -> 300x4); per = 每間每晚折數, nights = 折價夜數
+        (建單端以 Price=-per, ConfirmCount=nights x qty 入帳);
+      - bk_date = 被折夜日期 (skip_first_night -> 第二晚; 否則第一晚)。
+    """
+    details = room_night_details(rooms, prices)
+    if not details:
+        return []
+    promos = load_promotions()
+    per_date: dict = {}
+    for r in rooms or []:
+        if not isinstance(r, dict):
+            continue
+        d = str(r.get("date") or "").strip()
+        for n in r.get("room_names") or []:
+            n = str(n).strip()
+            if d and n:
+                per_date.setdefault(n, {}).setdefault(d, 0)
+                per_date[n][d] += 1
+    out = []
+    for d in details:
+        if not d["consecutive"] or d["nights_count"] < 2:
+            continue
+        rule = _match_rule(promos, d["nights_count"])
+        if rule is None:
+            continue
+        per = _money(rule.get("discount_per_room_per_night"))
+        if per <= 0:
+            continue
+        skip = int(bool(rule.get("skip_first_night")))
+        disc_nights = d["nights_count"] - skip
+        if disc_nights <= 0:
+            continue
+        qty = max(per_date.get(d["room"], {}).values() or [1]) or 1
+        out.append({"room": d["room"],
+                    "rule_id": str(rule.get("id") or ""),
+                    "rule_name": str(rule.get("name") or ""),
+                    "qty": int(qty),
+                    "per": per,
+                    "nights": disc_nights,
+                    "discount": per * disc_nights * int(qty),
+                    "bk_date": d["nights"][skip]["date"]})
+    return out
 
 
 def _parse_llm_json(raw: str):

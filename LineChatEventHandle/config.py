@@ -244,7 +244,11 @@ def _load_flex_contact_urls() -> dict:
 
 
 FLEX_CONTACT_URLS = _load_flex_contact_urls()
+
+
 LINE_REPLY_API_URL = (os.environ.get("LINE_REPLY_API_URL") or "https://api.line.me/v2/bot/message/reply").strip()
+# reply token 失效時的 push 補送端點(同一 channel access token)。
+LINE_PUSH_API_URL = (os.environ.get("LINE_PUSH_API_URL") or "https://api.line.me/v2/bot/message/push").strip()
 _repo_parent = REPO.parent
 # LineChatActions 根目錄: 開發工作區叫 LineChatActions, 部署目錄(C:\apps\LineChat)叫 actions;
 # 依候选序取第一個有 src/py 者, 可用 ACTIONS_DIR 覆蓋。

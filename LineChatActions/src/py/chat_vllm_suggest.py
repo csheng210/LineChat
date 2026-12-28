@@ -364,6 +364,13 @@ def collect_references(classification, rag_dir=DEFAULT_RAG_DIR, max_refs=3,
                             rec["agent_state"] = st
                         if isinstance(adata.get("order"), dict):
                             rec["order"] = adata["order"]
+                        # 狀態3 訂房成功: booking 明細/訂金資訊/第二則文字(訂金卡片用)
+                        if isinstance(adata.get("booking"), dict):
+                            rec["booking"] = adata["booking"]
+                        if isinstance(adata.get("deposit"), dict):
+                            rec["deposit"] = adata["deposit"]
+                        if str(adata.get("report2") or "").strip():
+                            rec["report2"] = str(adata["report2"])
                         if st == "confirm":
                             # 訂單確認 -> 專屬確認卡片(確認/取消按鈕)
                             rec["format"] = "flex_booking_confirm_card.py"

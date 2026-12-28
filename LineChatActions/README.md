@@ -61,3 +61,18 @@ npm start        # 或 npm run dev (含 --watch)
 
 ## 注意
 這個服務能真的對客戶發訊息, 只綁 127.0.0.1、僅供本機使用。
+
+## src/mgr (mgr125 需求單)
+- `line_demand_insert.py`: 在 mgr125 管理站建「同業需求單」(含住房訂房), 供
+  LineChatAPI `room_booking_agent` 狀態3(線上訂房)以 subprocess + `--json` 呼叫;
+  也可當獨立 CLI 手動建單/驗證(`--dry-run` 只印計畫不送出, `--json` 輸出結構化結果)。
+  依 cpid 分組、每家民宿各建一張需求單; 客人報的人數超過房型容量 -> 建待處理單轉人工;
+  同業訂購 OuterBuy=-1(顧客自訂); 備註預設 `[線上訂房] LINE`。
+  續住優惠: `order["promotion"]={"discounts":[...]}`(room_booking_agent 以
+  `promotion_tools.rule_discounts` 確定性計算); 住房訂房完成後依(目錄產品, BKDate)
+  合併負價列 POST `/demand/MainProductBookingSub`(目錄 pdtypeid=4「續住優惠(每間)」,
+  Price=-300 每間每晚折價單價, ConfirmCount=折價夜數x間數, OuterBuy="-1");
+  失敗時備註補記「優惠 NT$X 入帳失敗待人工補記」。
+  CLI 用 `--promotion-json`。
+- `mgr_room_query.py`: 空房查詢(/mgr/freeproductquery)精簡移植, 供 above 使用。
+- 驗證: 環境變數 `MGR_TOKEN`(mgr125 JWT), `.env`/`MGR_ENV_FILE` 可覆寫; 依賴 `requests`(本專案 `.venv`)。

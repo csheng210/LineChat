@@ -652,5 +652,150 @@ class TestFlexDirectReply(unittest.TestCase):
         rt.assert_called_once_with("rt-wang", SUG["reply"], "藍海天晴")
 
 
+class TestPushFallback(unittest.TestCase):
+    """reply token 失效/未帶 -> push 補送同一組訊息给客人(2026-12-28 訂房成功實測)。"""
+
+    DEP = {"base_total": 3400, "discount_total": 300, "final_total": 3100,
+           "deposit": 900, "deadline": "2027-06-08"}
+
+    class _Resp:
+        status = 200
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    def _handler(self):
+        return SuggestionReplyHandler(producer=None, topics=[config.TOPIC_REPLY_OUT])
+
+    def test_direct_reply_push_fallback(self):
+        """訂房成功雙訊息(卡片+純文字): reply token 失敗 -> push 補送同一組 messages。"""
+        h = self._handler()
+        payloads = []
+
+        def fake_urlopen(req, timeout=None):
+            payloads.append((req.full_url, json.loads(req.data.decode("utf-8"))))
+            return self._Resp()
+
+        sug = dict(SUG, booking={"ok": True}, deposit=self.DEP,
+                   report2="訂金與匯款資訊說明")
+        with mock.patch.object(config, "DEBUG_SEND_ONLY_SPECIALUSER", False), \
+             mock.patch.object(config, "LINE_CHANNEL_TOKENS", {"藍海天晴": "t"}), \
+             mock.patch.object(config, "SUGGEST_FLEX_CARD", True), \
+             mock.patch.object(h, "_reply_via_token", return_value=False), \
+             mock.patch("handlers.suggestion_reply_handler.urllib.request.urlopen",
+                        side_effect=fake_urlopen):
+            ok = h._try_direct_reply(sug)
+        self.assertTrue(ok)
+        self.assertEqual(h._direct_via, "push")
+        self.assertEqual(len(payloads), 1)
+        url, body = payloads[0]
+        self.assertTrue(url.endswith("/message/push"), url)
+        self.assertEqual(body["to"], "U-wang")
+        self.assertEqual(len(body["messages"]), 2)
+
+    def test_manual_notice_push_when_reply_token_missing(self):
+        """轉人工通知: 無 reply_token 但有 user_id -> push 補送。"""
+        h = self._handler()
+        payloads = []
+
+        def fake_urlopen(req, timeout=None):
+            payloads.append((req.full_url, json.loads(req.data.decode("utf-8"))))
+            return self._Resp()
+
+        sug = dict(SUG, reply_token="", user_id="U-push")
+        with mock.patch.object(config, "LINE_CHANNEL_TOKENS", {"藍海天晴": "t"}), \
+             mock.patch.object(config, "SUGGEST_FLEX_CARD", False), \
+             mock.patch("handlers.suggestion_reply_handler.urllib.request.urlopen",
+                        side_effect=fake_urlopen):
+            ok = h._send_manual_notice(sug)
+        self.assertTrue(ok)
+        self.assertEqual(len(payloads), 1)
+        url, body = payloads[0]
+        self.assertTrue(url.endswith("/message/push"), url)
+        self.assertEqual(body["to"], "U-push")
+        self.assertEqual(body["messages"][0]["text"], MANUAL_NOTICE_TEXT)
+
+
+
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestBookingSuccessDepositReply(unittest.TestCase):
+    """狀態3 訂房成功: 直回客人 = [訂房內容卡片, 訂金與匯款純文字] 兩則訊息。"""
+
+    DEP = {"base_total": 3400, "discount_total": 300, "final_total": 3100,
+           "deposit": 900, "deadline": "2027-06-08"}
+
+    def _handler(self) -> SuggestionReplyHandler:
+        return SuggestionReplyHandler(producer=None, topics=[config.TOPIC_REPLY_OUT])
+
+    class _Resp:
+        status = 200
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    def _run(self, sug, *, flex_card=True):
+        h = self._handler()
+        payloads = []
+
+        def fake_urlopen(req, timeout=None):
+            payloads.append(json.loads(req.data.decode("utf-8")))
+            return self._Resp()
+
+        with mock.patch.object(config, "DEBUG_SEND_ONLY_SPECIALUSER", False), \
+             mock.patch.object(config, "LINE_CHANNEL_TOKENS", {"藍海天晴": "t"}), \
+             mock.patch.object(config, "SUGGEST_FLEX_CARD", flex_card), \
+             mock.patch("handlers.suggestion_reply_handler.urllib.request.urlopen",
+                        side_effect=fake_urlopen):
+            ok = h._try_direct_reply(sug)
+        return ok, payloads
+
+    def test_booking_success_sends_card_and_deposit(self):
+        sug = dict(SUG, booking={"ok": True}, deposit=self.DEP,
+                   report2="訂金與匯款資訊說明")
+        ok, payloads = self._run(sug)
+        self.assertTrue(ok)
+        self.assertEqual(len(payloads), 1)
+        msgs = payloads[0]["messages"]
+        self.assertEqual(len(msgs), 2)
+        # 第一則: 訂房內容 -> flex_general_card 卡片(body=agent 定稿文字)
+        self.assertEqual(msgs[0]["type"], "flex")
+        body = msgs[0]["contents"]["body"]["contents"][0]["text"]
+        self.assertIn(SUG["reply"][:20], body)
+        # 第二則: 訂金與匯款純文字(帳號可長按複製)
+        self.assertEqual(msgs[1]["type"], "text")
+        self.assertIn("訂金與匯款資訊說明", msgs[1]["text"])
+
+    def test_flex_card_off_booking_and_deposit_text(self):
+        # SUGGEST_FLEX_CARD=OFF: 第一則降純文字; 第二則本來就是純文字。
+        sug = dict(SUG, booking={"ok": True}, deposit=self.DEP,
+                   report2="訂金與匯款資訊說明\n訂金: NT$900")
+        ok, payloads = self._run(sug, flex_card=False)
+        self.assertTrue(ok)
+        msgs = payloads[0]["messages"]
+        self.assertEqual(len(msgs), 2)
+        self.assertEqual(msgs[0]["type"], "text")
+        self.assertEqual(msgs[1]["type"], "text")
+        self.assertIn("訂金: NT$900", msgs[1]["text"])
+
+    def test_no_booking_sends_single_text(self):
+        ok, payloads = self._run(dict(SUG, deposit=self.DEP))
+        self.assertTrue(ok)
+        msgs = payloads[0]["messages"]
+        self.assertEqual(len(msgs), 1)
+        self.assertEqual(msgs[0]["type"], "text")
+
+    def test_booking_ok_but_no_card_data_still_single(self):
+        # booking.ok 但 deposit/report2 皆空 -> 只送一則文字(不擋主回覆)
+        sug = dict(SUG, booking={"ok": True})
+        ok, payloads = self._run(sug)
+        self.assertTrue(ok)
+        self.assertEqual(len(payloads[0]["messages"]), 1)

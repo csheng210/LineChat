@@ -30,6 +30,12 @@ _VAC_OK = {"checked": True, "ok": True, "error": "", "unavailable": [],
 _PROMO_OFF = {"applied": False, "base_total": 0, "discount_total": 0,
               "final_total": 0, "details": [], "note": "", "error": ""}
 
+# line_demand_insert 全部建單成功的 mock 結果(狀態3 用)
+_DEMAND_BOOKED = {"ok": True, "dry_run": False, "error": "",
+                  "demands": [{"cpid": "2", "cpname": "藍海天晴", "dmid": "123",
+                               "url": "http://mgr125/demand/item/123", "status": "booked",
+                               "rooms": [], "adults": 2, "error": ""}]}
+
 
 class TestValidPhone(unittest.TestCase):
     def test_ok(self):
@@ -119,11 +125,13 @@ class TestNodesAndGraph(unittest.TestCase):
             return rba.run(conversation)
 
     def test_book_when_complete_and_confirmed(self):
-        out = self._run_with({
-            "guest_name": "陳建聖", "guest_phone": "0912345678",
-            "rooms": [{"date": "2027-05-01", "room_names": ["海鷗陽台雙人房"]}],
-            "last_customer_says": "確認",
-        }, conversation=rba.CONFIRM_MARKER + "\n請確認您的訂購資訊\n\n客人: 確認")
+        with mock.patch.object(rba, "call_line_demand_insert",
+                               return_value=_DEMAND_BOOKED):
+            out = self._run_with({
+                "guest_name": "陳建聖", "guest_phone": "0912345678",
+                "rooms": [{"date": "2027-05-01", "room_names": ["海鷗陽台雙人房"]}],
+                "last_customer_says": "確認",
+            }, conversation=rba.CONFIRM_MARKER + "\n請確認您的訂購資訊\n\n客人: 確認")
         self.assertIn("訂位成功", out)
         self.assertIn("陳建聖", out)
 
@@ -270,10 +278,13 @@ class TestMissingReplyAndRunDetail(unittest.TestCase):
         with mock.patch.object(rba, "_llm_extract", return_value={
                 "guest_name": "陳建聖", "guest_phone": "0912345678",
                 "rooms": [{"date": "2027-06-01", "room_names": ["七美海景四人房"]}],
-                "last_customer_says": "確認"}):
+                "last_customer_says": "確認"}), \
+                mock.patch.object(rba, "call_line_demand_insert",
+                                  return_value=_DEMAND_BOOKED):
             d = rba.run_detail("確認", chat_text=conv)
         self.assertEqual(d["state"], "book")
         self.assertIn("訂位成功", d["report"])
+        self.assertEqual(d["booking"]["demands"][0]["status"], "booked")
 
     def test_run_compat_returns_text(self):
         with mock.patch.object(rba, "_llm_extract", return_value={
@@ -624,3 +635,253 @@ class TestConfirmPromotionIntegration(unittest.TestCase):
         self.assertNotIn("適用優惠方案", out["reply"])
         self.assertNotIn("優惠減價", out["reply"])
         self.assertNotIn("最終價格", out["reply"])
+
+
+class TestExtractParty(unittest.TestCase):
+    """狀態3 配套: 人規則式抽取(LLM 主路徑/規則備援)。"""
+
+    def test_party_daxiaoying(self):
+        self.assertEqual(rba._extract_party("我們2大1小"), (2, 1, 0))
+        self.assertEqual(rba._extract_party("2大2小1嬰"), (2, 2, 1))
+
+    def test_party_separate(self):
+        self.assertEqual(rba._extract_party("3位大人、2個小孩"), (3, 2, 0))
+        self.assertEqual(rba._extract_party("大人4位"), (4, 0, 0))
+
+    def test_party_none(self):
+        self.assertEqual(rba._extract_party("都沒有報"), (0, 0, 0))
+
+    def test_as_int(self):
+        self.assertEqual(rba._as_int("2"), 2)
+        self.assertEqual(rba._as_int(""), 0)
+        self.assertEqual(rba._as_int(None), 0)
+        self.assertEqual(rba._as_int(-1), 0)
+        self.assertEqual(rba._as_int("abc"), 0)
+
+    def test_rule_extract_carries_party(self):
+        data = rba._rule_extract("大名: 王小明 手機 0912345678 2大1小",
+                                 _dt.date(2026, 12, 28))
+        self.assertEqual((data["adults"], data["children"], data["babies"]), (2, 1, 0))
+
+
+class TestExecuteBooking(unittest.TestCase):
+    """狀態3: execute_booking 呼叫 line_demand_insert(mock) -> 回覆話術。"""
+
+    def setUp(self):
+        # _demand_order 無 vacancy 價格時會現查空房(確定性優惠); mock 保持離線
+        p = mock.patch.object(rba, "check_booking_availability",
+                              return_value=_VAC_OK)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def _state(self, **over):
+        base = {"conversation": "確認", "guest_name": "陳建聖", "guest_phone": "0912345678",
+                "rooms": [{"date": "2027-05-01", "room_names": ["海鷗陽台二人房"]}],
+                "adults": 0, "children": 0, "babies": 0}
+        base.update(over)
+        return base
+
+    def test_all_booked(self):
+        with mock.patch.object(rba, "call_line_demand_insert",
+                               return_value=_DEMAND_BOOKED) as m:
+            out = rba.execute_booking(self._state())
+        self.assertIn("訂位成功", out["reply"])
+        order = m.call_args[0][0]
+        self.assertEqual(order["rooms"],
+                         [{"date": "2027-05-01", "room_name": "海鷗陽台二人房", "qty": 1}])
+        self.assertEqual(order["source"], "LINE")
+
+    def test_manual_capacity(self):
+        result = {"ok": True, "error": "", "demands": [
+            {"status": "manual", "cpid": "2", "cpname": "藍海天晴", "dmid": "9", "error": ""}]}
+        with mock.patch.object(rba, "call_line_demand_insert", return_value=result):
+            out = rba.execute_booking(self._state(adults=6))
+        self.assertIn("店員", out["reply"])
+        self.assertNotIn("訂位成功", out["reply"])
+
+    def test_partial_failed(self):
+        result = {"ok": False, "error": "roombookingsub 失敗", "demands": [
+            {"status": "booked", "cpid": "2", "dmid": "1", "error": ""},
+            {"status": "failed", "cpid": "105", "dmid": "2", "error": "x"}]}
+        with mock.patch.object(rba, "call_line_demand_insert", return_value=result):
+            out = rba.execute_booking(self._state())
+        self.assertIn("已為您記錄訂房需求", out["reply"])
+        self.assertNotIn("🎉", out["reply"])
+
+    def test_call_raises_falls_back_to_manual(self):
+        with mock.patch.object(rba, "call_line_demand_insert",
+                               side_effect=RuntimeError("timeout")):
+            out = rba.execute_booking(self._state())
+        self.assertNotIn("訂位成功", out["reply"])
+        self.assertIn("店員", out["reply"])
+        self.assertFalse(out["booking"]["ok"])
+
+    def test_demand_order_carries_promotion(self):
+        state = self._state(
+            rooms=[{"date": "2027-05-01", "room_names": ["海豚陽台二人房"]},
+                   {"date": "2027-05-02", "room_names": ["海豚陽台二人房"]}],
+            vacancy={"prices": [
+                {"date": "2027-05-01", "room": "海豚陽台二人房",
+                 "price": "1700", "price_name": "淡季"},
+                {"date": "2027-05-02", "room": "海豚陽台二人房",
+                 "price": "1700", "price_name": "淡季"}]})
+        order = rba._demand_order(state)
+        ds = (order.get("promotion") or {}).get("discounts") or []
+        self.assertEqual(len(ds), 1)
+        self.assertEqual(ds[0]["discount"], 300)
+        self.assertEqual(ds[0]["bk_date"], "2027-05-02")
+
+    def test_demand_order_no_promotion_when_single_night(self):
+        order = rba._demand_order(self._state())
+        self.assertNotIn("promotion", order)
+
+    def test_order_summary_shows_party(self):
+        text = rba._order_summary(self._state(adults=2, children=1))
+        self.assertIn("人數: 2大人、1小孩", text)
+
+    def test_run_detail_order_carries_party(self):
+        conv = "民宿: 【訂單確認】 旅客 陳建聖\n客人: 確認"
+        with mock.patch.object(rba, "_llm_extract", return_value={
+                "guest_name": "陳建聖", "guest_phone": "0912345678",
+                "adults": 2, "children": 1, "babies": 0,
+                "rooms": [{"date": "2027-06-01", "room_names": ["七美海景四人房"]}],
+                "last_customer_says": "確認"}), \
+                mock.patch.object(rba, "call_line_demand_insert",
+                                  return_value=_DEMAND_BOOKED):
+            d = rba.run_detail("確認", chat_text=conv)
+        self.assertEqual(d["state"], "book")
+        self.assertEqual(d["order"]["adults"], 2)
+        self.assertEqual(d["order"]["children"], 1)
+
+
+class TestPriceSpecial(unittest.TestCase):
+    """顯示單價基準: PriceSpecial 優先, 0/空白退回 PriceNet。"""
+
+    def test_price_special_preferred(self):
+        row = {"PriceSpecial": "2500", "PriceNet": "2200"}
+        self.assertEqual(rba._display_price(row), "2500")
+
+    def test_fallback_when_zero_or_missing(self):
+        self.assertEqual(rba._display_price({"PriceSpecial": 0, "PriceNet": "2200"}), "2200")
+        self.assertEqual(rba._display_price({"PriceSpecial": "", "PriceNet": "2200"}), "2200")
+        self.assertEqual(rba._display_price({"PriceNet": "2200"}), "2200")
+
+    def test_availability_prices_use_price_special(self):
+        rows = [{"CPName": "藍海天晴", "PDName": "海豚陽台二人房", "Date": "2027-05-01",
+                 "NowPdCount": 2, "PdCount": 3, "NowQueueCount": 0,
+                 "PriceSpecial": "1700", "PriceNet": "1500", "PriceName": "淡季"}]
+        check = rba.check_booking_availability(
+            [{"date": "2027-05-01", "room_names": ["海豚陽台二人房"]}],
+            collect=lambda *a, **kw: (rows, []))
+        self.assertEqual(check["prices"][0]["price"], "1700")
+
+
+class TestSuccessReportAndDeposit(unittest.TestCase):
+    """狀態3 全部成功: 訂房內容定稿(優惠列/合計) + 訂金資訊(30% 捨去至百位)。"""
+
+    def setUp(self):
+        p = mock.patch.object(rba, "check_booking_availability",
+                              return_value=_VAC_OK)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def _state(self, **over):
+        base = {"conversation": "確認", "guest_name": "陳建聖", "guest_phone": "0912345678",
+                "adults": 2, "children": 0, "babies": 0,
+                "rooms": [{"date": "2027-06-01", "room_names": ["海豚陽台二人房"]},
+                          {"date": "2027-06-02", "room_names": ["海豚陽台二人房"]},
+                          {"date": "2027-06-03", "room_names": ["海豚陽台二人房"]}],
+                "vacancy": {"prices": [
+                    {"date": f"2027-06-0{i}", "room": "海豚陽台二人房",
+                     "price": "1700", "price_name": "淡季"} for i in (1, 2, 3)]}}
+        base.update(over)
+        return base
+
+    def test_report_format(self):
+        state = self._state()
+        order = rba._demand_order(state)
+        result = {"ok": True, "demands": [
+            {"status": "booked", "cpid": "2", "cpname": "藍海天晴", "dmid": "1",
+             "rooms": [{"date": "2027-06-01", "pdid": "5", "pdname": "海豚陽台二人房", "qty": 1},
+                       {"date": "2027-06-02", "pdid": "5", "pdname": "海豚陽台二人房", "qty": 1},
+                       {"date": "2027-06-03", "pdid": "5", "pdname": "海豚陽台二人房", "qty": 1}]}]}
+        with mock.patch.object(rba, "call_line_demand_insert", return_value=result):
+            out = rba.execute_booking(state)
+        rep = out["reply"]
+        self.assertIn("🎉 訂位成功", rep)
+        self.assertIn("訂房內容:", rep)
+        self.assertIn("海豚陽台二人房: NT$1,700", rep)
+        self.assertIn("優惠: 連續三晚以上優惠", rep)
+        self.assertIn("-300 × 3 = -900", rep)   # 折價夜數 x 間數
+        self.assertIn("---", rep)
+        self.assertIn("合計: NT$4,200", rep)     # 5100 - 900
+        # 訂金: 4200 x 30% = 1260 -> 捨去至百位 1200
+        self.assertEqual(out["deposit"]["final_total"], 4200)
+        self.assertEqual(out["deposit"]["deposit"], 1200)
+        self.assertIn("訂金: NT$1,200", out["report2"])
+        self.assertIn("匯款期限:", out["report2"])
+        self.assertIn("0241006-1376988", out["report2"])
+        self.assertIn("匯款後也記得通知我們匯款資訊喔~ 謝謝", out["report2"])
+
+    def test_floor_hundred(self):
+        self.assertEqual(rba._floor_hundred(1234), 1200)
+        self.assertEqual(rba._floor_hundred(1299), 1200)
+        self.assertEqual(rba._floor_hundred(1200), 1200)
+        self.assertEqual(rba._floor_hundred(99), 0)
+
+    def test_no_promotion_total_only(self):
+        state = self._state(rooms=[{"date": "2027-06-01",
+                                    "room_names": ["海豚陽台二人房"]}])
+        result = {"ok": True, "demands": [
+            {"status": "booked", "cpid": "2", "cpname": "藍海天晴", "dmid": "1", "rooms": []}]}
+        with mock.patch.object(rba, "call_line_demand_insert", return_value=result):
+            out = rba.execute_booking(state)
+        self.assertIn("合計: NT$1,700", out["reply"])
+        self.assertNotIn("優惠:", out["reply"])
+        self.assertEqual(out["deposit"]["deposit"], 500)   # 1700*0.3=510 -> 500
+
+    def test_multi_hotel_labels_names(self):
+        state = self._state()
+        state["rooms"] = [
+            {"date": "2027-06-01", "room_names": ["海豚陽台二人房", "海鷗陽台二人房"]},
+            {"date": "2027-06-02", "room_names": ["海豚陽台二人房", "海鷗陽台二人房"]}]
+        state["vacancy"]["prices"] = [
+            {"date": "2027-06-01", "room": "海豚陽台二人房", "price": "1700", "price_name": "淡季"},
+            {"date": "2027-06-02", "room": "海豚陽台二人房", "price": "1700", "price_name": "淡季"},
+            {"date": "2027-06-01", "room": "海鷗陽台二人房", "price": "1500", "price_name": "淡季"},
+            {"date": "2027-06-02", "room": "海鷗陽台二人房", "price": "1500", "price_name": "淡季"}]
+        result = {"ok": True, "demands": [
+            {"status": "booked", "cpid": "2", "cpname": "藍海天晴", "dmid": "1",
+             "rooms": [{"date": "2027-06-01", "pdid": "5", "pdname": "海豚陽台二人房", "qty": 1},
+                       {"date": "2027-06-02", "pdid": "5", "pdname": "海豚陽台二人房", "qty": 1}]},
+            {"status": "booked", "cpid": "1", "cpname": "藍海風晴", "dmid": "2",
+             "rooms": [{"date": "2027-06-01", "pdid": "9", "pdname": "海鷗陽台二人房", "qty": 1},
+                       {"date": "2027-06-02", "pdid": "9", "pdname": "海鷗陽台二人房", "qty": 1}]}]}
+        with mock.patch.object(rba, "call_line_demand_insert", return_value=result):
+            out = rba.execute_booking(state)
+        rep = out["reply"]
+        self.assertIn("藍海天晴 海豚陽台二人房", rep)
+        self.assertIn("藍海風晴 海鷗陽台二人房", rep)
+
+    def test_run_detail_carries_report2_and_deposit(self):
+        conv = "民宿: 【訂單確認】 旅客 陳建聖\n客人: 確認"
+        with mock.patch.object(rba, "_llm_extract", return_value={
+                "guest_name": "陳建聖", "guest_phone": "0912345678",
+                "rooms": [{"date": "2027-06-01", "room_names": ["七美海景四人房"]}],
+                "last_customer_says": "確認"}), \
+                mock.patch.object(rba, "call_line_demand_insert",
+                                  return_value=_DEMAND_BOOKED):
+            d = rba.run_detail("確認", chat_text=conv)
+        self.assertEqual(d["state"], "book")
+        self.assertIn("訂金與匯款資訊說明", d["report2"])
+        self.assertIn("deposit", d)
+        self.assertTrue(d["booking"]["ok"])
+
+    def test_partial_success_no_deposit(self):
+        result = {"ok": False, "error": "x", "demands": [
+            {"status": "booked", "cpid": "2", "cpname": "藍海天晴", "dmid": "1", "rooms": []},
+            {"status": "failed", "cpid": "105", "dmid": "2", "error": "y"}]}
+        with mock.patch.object(rba, "call_line_demand_insert", return_value=result):
+            out = rba.execute_booking(self._state())
+        self.assertEqual(out.get("deposit"), {})
+        self.assertEqual(out.get("report2", ""), "")
