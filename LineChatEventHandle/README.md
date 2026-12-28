@@ -93,6 +93,10 @@ LINE 截圖存 `logs/reply_suggest_*.png`。
 
 AI 直回客人(`DEBUG_SEND_ONLY_SPECIALUSER=OFF` 回覆所有客人;
 `=ON` 只回覆 `DEBUG_SEND_ONLY_USER_ID` 特殊使用者)時,
+開關可於執行期由網頁切換(LineChatWebNet「LINE 聊天紀錄」頁 →「同步聊天紀錄」右側
+「AI 自動回覆」toggle -> LineChatAPI `/api/debug/reply-mode` -> 寫入
+`Line-Data/debug_send_only.json`, 本服務主迴圈每輪重載, 不用重啟;
+檔案不存在時沿用 .env/預設 ON):
 訊息格式由 `maps.json` 分類的 `format` 子key 決定(例
 `"1. 線上訂房": {"agent": "room_agent", "ref": "...", "format": "flex_room_card.py"}`):
 格式程式統一放在 `formats/` 目錄, 各自實作 `render(text, ...) -> LINE 訊息 dict`。

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import './App.css'
-import { analyzeAndSuggest, analyzeChat, appendChatMessage, getAnalysis, sendChatMessage, triggerSyncKafka, getSyncedLatest, suggestReply, getLatest } from './api.js'
+import { analyzeAndSuggest, analyzeChat, appendChatMessage, getAnalysis, getReplyMode, sendChatMessage, setReplyMode, triggerSyncKafka, getSyncedLatest, suggestReply, getLatest } from './api.js'
 
 const MOBILE_MQ = '(max-width: 860px)' // <= 此寬度走行動版: 左右面板改為 overlay
 const isMobileViewport = () =>
@@ -139,6 +139,9 @@ function App() {
   const [syncStatusText, setSyncStatusText] = useState('')
   const [syncTone, setSyncTone] = useState('run')
   const [lastSyncedAt, setLastSyncedAt] = useState('') // 最後同步完成時間(顯示用)
+  const [replyMode, setReplyModeState] = useState(null) // AI 自動回覆開關狀態(讀自 /api/debug/reply-mode)
+  const [replyModeBusy, setReplyModeBusy] = useState(false)
+  const [replyModeError, setReplyModeError] = useState('')
 
   const scrollRef = useRef(null)
   const reqRef = useRef(0)
@@ -214,6 +217,11 @@ function App() {
       .then((res) => (res.ok ? res.json() : Promise.reject(new Error('HTTP ' + res.status))))
       .then((d) => setAccounts(d.accounts))
       .catch(() => {})
+  }, [])
+
+  // AI 自動回覆開關: 載入目前狀態(載入失敗不擋畫面, 開關保持 disabled)
+  useEffect(() => {
+    getReplyMode().then((state) => { if (state) setReplyModeState(state) })
   }, [])
 
   // 搜尋字防抖(300ms)，避免每敲一字就打後端
@@ -431,6 +439,23 @@ function App() {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
+
+  // AI 自動回覆開關: 開=AI 直回所有客人; 關=只有管理者自己回(AI 只直回其 userId)。
+  // 寫入後由 LineChatEventHandle 主迴圈下一輪 poll 生效, 不用重啟任何服務。
+  const aiAutoReplyOn = replyMode ? replyMode.sendOnlySpecialUser === false : true
+  async function onReplyModeToggle() {
+    if (replyModeBusy || !replyMode) return
+    const nextAiAuto = !aiAutoReplyOn
+    setReplyModeBusy(true)
+    setReplyModeError('')
+    const r = await setReplyMode(!nextAiAuto)
+    if (r.ok && r.state && typeof r.state.sendOnlySpecialUser === 'boolean') {
+      setReplyModeState(r.state)
+    } else {
+      setReplyModeError('切換失敗')
+    }
+    setReplyModeBusy(false)
+  }
 
   async function onSyncClick() {
     if (syncing) return
@@ -743,6 +768,30 @@ function App() {
         >
           {syncing ? '同步中…' : '同步聊天紀錄'}
         </button>
+        <label
+          className={'ai-reply-switch' + (replyModeBusy ? ' busy' : '')}
+          title={
+            (replyMode && replyMode.userId)
+              ? '開: AI 直接回覆所有客人。關: 其他客人由您手動回覆(AI 只直接回覆您 ' + replyMode.userId + ')。切換後立即生效, 不用重啟。'
+              : '開: AI 直接回覆所有客人。關: 其他客人由您手動回覆。切換後立即生效, 不用重啟。'
+          }
+        >
+          <input
+            type="checkbox"
+            checked={aiAutoReplyOn}
+            disabled={replyModeBusy || !replyMode}
+            onChange={onReplyModeToggle}
+            aria-label="AI 自動回覆"
+          />
+          <span className="ai-reply-track" aria-hidden="true">
+            <span className="ai-reply-thumb" />
+          </span>
+          <span className="ai-reply-label">AI 自動回覆</span>
+          <span className={'ai-reply-state ' + (aiAutoReplyOn ? 'on' : 'off')}>
+            {replyMode ? (aiAutoReplyOn ? '開' : '關') : '…'}
+          </span>
+          {replyModeError && <span className="ai-reply-error">{replyModeError}</span>}
+        </label>
         {latest && (latest.date || latest.time) && (
           <span className="latest-info" title="chat_history 中最近有訊息的日期與時間">
             最近：{latest.date}

@@ -332,7 +332,7 @@ class SuggestionReplyHandler(TopicHandler):
         成功用 reply token 回覆時回 True(呼叫端於管理者通知加註)。
         """
         uid = str(sug.get("user_id") or "").strip()
-        if config.DEBUG_SEND_ONLY_SPECIALUSER and (
+        if config.debug_send_only_enabled() and (
                 not uid or uid != config.DEBUG_SEND_ONLY_USER_ID):
             return False
         reply = str(sug.get("reply") or "").strip()

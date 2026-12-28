@@ -189,3 +189,28 @@ export async function getSyncedLatest() {
     return null
   }
 }
+
+// AI 自動回覆開關(寫 Line-Data/debug_send_only.json, LineChatEventHandle 每輪重讀):
+//   sendOnlySpecialUser=false -> AI 直回所有客人; true -> AI 只直回 userId(管理者自己回其他客人)。
+export async function getReplyMode() {
+  try {
+    const res = await fetch('/api/debug/reply-mode')
+    return res.ok ? await res.json() : null
+  } catch {
+    return null
+  }
+}
+
+export async function setReplyMode(sendOnlySpecialUser) {
+  try {
+    const res = await fetch('/api/debug/reply-mode', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sendOnlySpecialUser }),
+    })
+    const data = await res.json().catch(() => ({}))
+    return { ok: res.ok, state: data }
+  } catch (err) {
+    return { ok: false, error: err.message }
+  }
+}

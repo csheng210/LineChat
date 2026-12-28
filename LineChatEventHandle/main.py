@@ -87,6 +87,12 @@ def main() -> int:
     topics = list(by_topic)
 
     consumer = kafka_client.build_consumer(topics)
+    config.reload_debug_flags()
+    print(
+        f"[debug] AI 自動回覆模式 sendOnlySpecialUser="
+        f"{'ON' if config.debug_send_only_enabled() else 'OFF'}"
+        f" (開關檔 {config.DEBUG_FLAGS_FILE}, 主迴圈每輪重載, 網頁可切換)"
+    )
     print(
         f"[start] 訂閱 {topics} (group={config.KAFKA_GROUP_ID}) -> "
         f"poll {config.KAFKA_POLL_TIMEOUT_MS}ms -> 分派 {len(handlers)} 個 handler -> "
@@ -103,6 +109,7 @@ def main() -> int:
 
     while _running:
         records = consumer.poll(timeout_ms=config.KAFKA_POLL_TIMEOUT_MS)
+        config.reload_debug_flags()  # 重讀網頁開關(debug_send_only.json), mtime 未變時零成本
         for tp, msgs in records.items():
             handler = by_topic.get(tp.topic)
             if handler is None:

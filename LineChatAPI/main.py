@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field
 from uPenghu_mgr.libs.envfile import load_env_file
 load_env_file()
 
-from lib import chat_lib, kafka_lib, upenghu_lib
+from lib import chat_lib, debug_reply_mode, kafka_lib, upenghu_lib
 
 app = FastAPI(title="LineChatAPI")
 
@@ -142,6 +142,23 @@ def room_query_info(req: QueryInfoRequest):
     d = upenghu_lib.room_query_info_detail(req.prompt, req.chat_text,
                                            req.question, req.fallback)
     return d
+
+
+# ---- Debug 開關: AI 自動回覆(LineChatEventHandle 執行期重載, 不用重啟) ----
+class ReplyModeRequest(BaseModel):
+    sendOnlySpecialUser: bool = Field(..., description="True=AI 只直回特殊使用者; False=AI 直回所有客人")
+
+
+@app.get("/api/debug/reply-mode")
+def debug_reply_mode_get():
+    """回傳 AI 自動回覆開關目前狀態(開關檔不存在時以預設建立)。"""
+    return debug_reply_mode.get_state()
+
+
+@app.post("/api/debug/reply-mode")
+def debug_reply_mode_set(req: ReplyModeRequest):
+    """寫入 AI 自動回覆開關(EventHandle 主迴圈每輪重讀, 下一輪生效)。"""
+    return debug_reply_mode.set_state(req.sendOnlySpecialUser)
 
 
 # ---- 同步(經 Kafka): 觸發 events-line-sync / 讀取最後同步時間 ----

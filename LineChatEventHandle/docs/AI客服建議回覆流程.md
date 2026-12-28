@@ -183,6 +183,8 @@ webhook 的 pending 還沒寫進歷史檔時,把 pending 附加到暫時的聊�
   - `DEBUG_SEND_ONLY_SPECIALUSER=OFF`:誰發訊息就回覆誰(用 reply token 直回)。
   - `DEBUG_SEND_ONLY_SPECIALUSER=ON`:只有 `user_id == DEBUG_SEND_ONLY_USER_ID`
     的客人才用 reply token 直回。
+  - 執行期切換: LineChatWebNet「LINE 聊天紀錄」頁的「AI 自動回覆」toggle
+    (同步按鈕右側), 寫入 `Line-Data/debug_send_only.json` 後主迴圈每輪重載生效。
   - reply token 回覆失敗 -> 降級把建議回覆給管理者。
   - **`ALERT_REPLY_SUGGEST_MGR`(預設 ON)**:無論有沒有直回客人,都把
     「回覆建議」通知管理者,拆三則:(1) meta 資訊(民宿/客戶/最新訊息/
@@ -195,7 +197,7 @@ webhook 的 pending 還沒寫進歷史檔時,把 pending 附加到暫時的聊�
 | `CLASSIFY_MIN_SCORE` | 70 | 1~11 類全低於此分 -> 第 12 類拉頂(人工處理);<=0 關閉 |
 | `IGNORE_CLOSED_CHAT` | FALSE | TRUE 只送未結案段給模型 |
 | `CHAT_WEIGHT_CLOSED` / `CHAT_WEIGHT_OPEN` | 0.1 / 0.9 | 已結案/未結案段落權重 |
-| `DEBUG_SEND_ONLY_SPECIALUSER` | OFF | ON 時只直回指定 user_id |
+| `DEBUG_SEND_ONLY_SPECIALUSER` | ON | ON 時只直回指定 user_id; 執行期可由網頁開關覆寫(`Line-Data/debug_send_only.json`, LineChatAPI `/api/debug/reply-mode`, 主迴圈每輪重載) |
 | `DEBUG_SEND_ONLY_USER_ID` | (空) | 測試帳號 userId |
 | `ALERT_REPLY_SUGGEST_MGR` | ON | 回覆建議是否另傳管理者 |
 | `SUGGEST_FLEX_CARD` | ON | Flex 卡片總開關 |

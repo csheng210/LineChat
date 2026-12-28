@@ -93,8 +93,45 @@ ALERT_LINE_TIMEOUT_S = _int("ALERT_LINE_TIMEOUT_S", 240)
 # ON: 事件 user_id == DEBUG_SEND_ONLY_USER_ID 時才用 reply token 直接回覆客人;
 # OFF: 所有客人一律用 reply token 直接回覆(AI 回覆模式)。
 # 是否另傳建議回覆給管理者由 ALERT_REPLY_SUGGEST_MGR 獨立控制。
-DEBUG_SEND_ONLY_SPECIALUSER = _bool("DEBUG_SEND_ONLY_SPECIALUSER", False)
+# 執行期可由 Line-Data/debug_send_only.json 覆寫(LineChatWebNet 网页開關 -> LineChatAPI 寫入,
+# 主迴圈每輪 reload_debug_flags() 重載, 不用重啟); 檔案不存在/無效時沿用此處預設。
+DEBUG_SEND_ONLY_SPECIALUSER = _bool("DEBUG_SEND_ONLY_SPECIALUSER", True)
 DEBUG_SEND_ONLY_USER_ID = (os.environ.get("DEBUG_SEND_ONLY_USER_ID") or "").strip()
+
+# 執行期開關檔: {"sendOnlySpecialUser": bool}。判斷一律走 debug_send_only_enabled():
+# 檔案覆寫優先; 無覆寫時讀模組屬性(測試 patch 屬性且無檔案時仍然生效)。
+DEBUG_FLAGS_FILE = Path(os.environ.get("DEBUG_FLAGS_FILE") or (REPO.parent / "Line-Data" / "debug_send_only.json"))
+_debug_flags_override = None  # None=沿用模組屬性; True/False=檔案覆寫
+_debug_flags_mtime = None
+
+
+def reload_debug_flags() -> None:
+    """依 mtime 判斷是否重讀開關檔, 更新執行期覆寫(主迴圈每輪呼叫, 成本低)。"""
+    global _debug_flags_override, _debug_flags_mtime
+    try:
+        st = DEBUG_FLAGS_FILE.stat()
+    except OSError:
+        # 檔案被移除: 回到模組屬性/環境變數的預設。
+        if _debug_flags_mtime is not None:
+            _debug_flags_override = None
+            _debug_flags_mtime = None
+        return
+    if _debug_flags_mtime == (st.st_mtime_ns, st.st_size):
+        return
+    _debug_flags_mtime = (st.st_mtime_ns, st.st_size)
+    try:
+        data = json.loads(DEBUG_FLAGS_FILE.read_text(encoding="utf-8"))
+        v = data.get("sendOnlySpecialUser")
+        _debug_flags_override = bool(v) if isinstance(v, bool) else None
+    except Exception:
+        pass
+
+
+def debug_send_only_enabled() -> bool:
+    """AI 直回是否只限特殊使用者(檔案覆寫優先, 否則模組屬性)。"""
+    if _debug_flags_override is not None:
+        return _debug_flags_override
+    return DEBUG_SEND_ONLY_SPECIALUSER
 # 建議回覆是否傳 LINE 通知給管理者(SuggestionReplyHandler)。
 # 與是否用 reply token 直接回覆客人獨立: ON 時直回成功與否都會通知管理者。預設 ON。
 ALERT_REPLY_SUGGEST_MGR = _bool("ALERT_REPLY_SUGGEST_MGR", True)
