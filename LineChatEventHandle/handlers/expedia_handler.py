@@ -13,10 +13,13 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import threading
 from datetime import datetime
 
 import config
+from handlers import manager_notify
 from handlers.base import TopicHandler
+from handlers.epc_alert_handler import send_line_message
 
 # new_booking -> insert_expedia_booking_to_mgr_system.py (ExpediaSync 的 venv/腳本)
 _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -38,6 +41,29 @@ def _decode(value):
         except Exception:
             return None
     return value if isinstance(value, dict) else None
+
+
+def booking_notify_text(ev: dict, kind: str) -> str:
+    """订单接入/取消 成功 -> 管理者通知文字(純函數, 供測試)。
+
+    kind: "insert"=新訂單已建 mgr125 需求單; "delete"=取消已釋出房間。
+    """
+    prop = str(ev.get("property") or "").strip()
+    conf = str(ev.get("confirmation_number") or "?").strip()
+    guest = str(ev.get("guest") or "").strip()
+    checkin = str(ev.get("checkin") or "").strip()
+    checkout = str(ev.get("checkout") or "").strip()
+    room = str(ev.get("room") or "").strip()
+    if kind == "delete":
+        title, action = "[EPC 訂單取消]", "mgr125 房間已釋出"
+    else:
+        title, action = "[EPC 新訂單]", "mgr125 需求單已建立"
+    lines = [f"{title} {prop} #{conf} {guest}".strip()]
+    stay = f"{checkin}~{checkout}".strip("~")
+    if stay or room:
+        lines.append(f"{stay} {room}".strip())
+    lines.append(action)
+    return "\n".join(lines)
 
 
 class ExpediaHandler(TopicHandler):
@@ -133,3 +159,27 @@ class ExpediaHandler(TopicHandler):
         print(f"{prefix} #{conf} 完成 rc={r.returncode}")
         if r.returncode != 0:
             self._emit_alert(ev, f"{label}_failed", [f"{label} 腳本 rc={r.returncode}"])
+        else:
+            self._notify_success(ev, "delete" if label == "delete" else "insert")
+
+    def _notify_success(self, ev: dict, kind: str) -> None:
+        """接入/取消 成功 -> 背景執行緒發管理者通知(Telegram -> Gmail -> LINE)。
+
+        best-effort: 通道未設定/發送失敗只印訊息, 不影響主流程。
+        """
+        text = booking_notify_text(ev, kind)
+        if not manager_notify.any_channel_ready():
+            print("[epc-booking] Telegram/Gmail/LINE 都未設定, 跳過成功通知。")
+            return
+
+        def _send() -> None:
+            try:
+                channel = manager_notify.send_manager_alert(
+                    [text], subject=text.splitlines()[0] if text else "[EPC 订单]",
+                    line_sender=send_line_message)
+                print(f"[epc-booking] 成功通知已送 (通道: {channel or '無'})")
+            except Exception as exc:  # noqa: BLE001
+                print(f"[epc-booking] 成功通知發送失敗: {exc}")
+
+        threading.Thread(target=_send, daemon=True,
+                         name=f"epc-booking-notify-{kind}").start()

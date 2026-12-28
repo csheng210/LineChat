@@ -209,5 +209,81 @@ class TestCollectRoomStates(unittest.TestCase):
                          {"B": ["2027-01-10", "2027-01-11"]})
 
 
+class TestIgnoredRooms(unittest.TestCase):
+    """IGNORED_ROOMS: 榕樹二人房 不參與關房/開房決策 (EPC 榕樹四人房保持手動關房)。"""
+
+    def _rows(self):
+        return [
+            {"Date": "2027-03-01", "CPName": "藍海天晴", "PDName": "榕樹二人房", "PDID": 9,
+             "NowPdCount": 0, "PdCount": 2},   # 客滿 -> 關房方向也不能列
+            {"Date": "2027-03-01", "CPName": "藍海天晴", "PDName": "榕樹二人房", "PDID": 9,
+             "NowPdCount": 2, "PdCount": 2},
+            {"Date": "2027-03-01", "CPName": "藍海天晴", "PDName": "丁香陽台二人房", "PDID": 8,
+             "NowPdCount": 1, "PdCount": 2},   # 正常房型仍要進開房比對
+            {"Date": "2027-03-01", "CPName": "藍海天晴", "PDName": "燈塔陽台四人房", "PDID": 7,
+             "NowPdCount": 0, "PdCount": 1},   # 客滿 -> 關房方向仍要列
+        ]
+
+    def test_ignored_room_filtered_both_directions(self):
+        import mgr_query_room_state as mqr
+        orig = mqr.fetch_free_rooms
+        mqr.fetch_free_rooms = lambda **kw: self._rows()
+        try:
+            states = s.collect_room_states("21192239", "2", ["2027-03-01"], "tok")
+        finally:
+            mqr.fetch_free_rooms = orig
+        names = {r["pdname"] for r in states}
+        self.assertNotIn("榕樹二人房", names)          # 忽略: 兩方向都不出現
+        self.assertIn("丁香陽台二人房", names)          # 開房方向正常
+        full = [r["pdname"] for r in states if r["full"]]
+        self.assertIn("燈塔陽台四人房", full)           # 關房方向正常
+        self.assertNotIn("榕樹二人房", full)
+
+
+class TestReportText(unittest.TestCase):
+    """format_report_text / build_report_event: 同步報告文字。"""
+
+    def _rep(self):
+        return {
+            "21192239": {"closes": [("2027-05-15", "2027-05-17", ["燈塔四人房", "海豚陽台双人房"])],
+                         "opens": [("2026-12-28", "2027-02-28", ["員貝双人房"])],
+                         "qty": [], "unmatched": ["榕樹二人房"]},
+            "21192356": {"closes": [], "opens": [], "qty": [], "unmatched": []},
+            "35574540": {"closes": [], "opens": [],
+                         "qty": [("2027-03-18", "2027-03-19", "二人", 0)], "unmatched": []},
+        }
+
+    def test_text_lists_actions_per_property(self):
+        txt = s.format_report_text(self._rep(), "2026-12-28", "2027-09-30",
+                                   ["21192239", "21192356", "35574540"],
+                                   589, 0, started_at="2026-12-29 04:00")
+        self.assertIn("[EPC 房況同步報告] 2026-12-29 04:00", txt)
+        self.assertIn("範圍: 2026-12-28 ~ 2027-09-30 (3 家)", txt)
+        self.assertIn("關房 5/15~5/17: 燈塔四人房、海豚陽台双人房", txt)
+        self.assertIn("開房 12/28~2/28: 員貝双人房", txt)
+        self.assertIn("二人房 3/18~3/19 庫存 0", txt)
+        self.assertIn("比不到: 榕樹二人房", txt)
+        self.assertIn("(無動作)", txt)  # 藍海風晴
+        self.assertIn("合計: 同步 589 項, 異常 0 項", txt)
+
+    def test_failed_report(self):
+        txt = s.format_report_text({}, "2026-12-28", "2027-09-30", ["21192239"],
+                                   0, 0, started_at="2026-12-29 04:00",
+                                   failed=True, error="session 過期")
+        self.assertIn("狀態: 失敗", txt)
+        self.assertIn("原因: session 過期", txt)
+        self.assertNotIn("合計", txt)
+
+    def test_event_shape(self):
+        ev = s.build_report_event(self._rep(), "2026-12-28", "2027-09-30",
+                                  ["21192239", "21192356", "35574540"], 589, 2,
+                                  started_at="2026-12-29 04:00")
+        self.assertEqual(ev["event"], "sync_report")
+        self.assertEqual(ev["source"], s.REPORT_SOURCE)
+        self.assertFalse(ev["ok"])  # bad>0 -> ok False
+        self.assertEqual(ev["summary"], {"synced": 589, "bad": 2})
+        self.assertIn("合計", ev["text"])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -50,6 +50,17 @@ class TestBuildLineMessage(unittest.TestCase):
         self.assertIn("MFA required", msg)
         self.assertNotIn("待處理單", msg)
 
+    def test_sync_report_passthrough(self):
+        ev = {"event": "sync_report", "source": "sync-rooms-mgr-to-epc", "ok": True,
+              "text": "[EPC 房況同步報告] 2026-12-29 04:00\n範圍: 2026-12-29 ~ 2027-09-30 (3 家)\n合計: 同步 589 項, 異常 0 項"}
+        msg = build_line_message(ev)
+        self.assertEqual(msg, ev["text"])
+        self.assertNotIn("待處理單", msg)
+
+    def test_sync_report_missing_text(self):
+        msg = build_line_message({"event": "sync_report"})
+        self.assertIn("房況同步", msg)
+
 
 class TestPendingSlipArgv(unittest.TestCase):
     def test_argv(self):

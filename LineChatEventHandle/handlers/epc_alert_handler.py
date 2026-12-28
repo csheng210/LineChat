@@ -51,6 +51,9 @@ def _decode(value):
 def build_line_message(ev: dict, pending_slip: bool = False) -> str:
     """告警事件 -> LINE 訊息本文(純函數, 供測試)。精簡版: 只留關鍵資訊。"""
     kind = str(ev.get("event") or "?")
+    if kind == "sync_report":
+        # 房況同步報告(sync_rooms_from_mgr_to_expedia 完成/失敗): 文字由腳本組好, 直接透傳。
+        return str(ev.get("text") or "[EPC 房況同步] (無報告文字)")
     if kind == "manual_action_required":
         sub = str(ev.get("kind") or "?")
         conf = str(ev.get("confirmation_number") or "").strip()
@@ -95,6 +98,35 @@ def pending_slip_argv(ev: dict) -> list[str] | None:
             "--source", "Expedia", "--memo", memo[:400], "--no-rooms"]
 
 
+def send_line_message(text: str) -> int:
+    """LINE desktop app 傳送(send_line_app_message.py; 含 vLLM 截圖驗證)。回傳 rc。
+
+    共用: EpcAlertHandler(告警)與 ExpediaHandler(订单成功通知)都走这里;
+    LINE 補位通道只在 Telegram/Gmail 都失敗時才被呼叫。
+    """
+    py, script = config.ALERT_LINE_PYTHON, config.ALERT_LINE_SCRIPT
+    if not (os.path.exists(py) and os.path.exists(script)):
+        print(f"[epc-alert] 找不到 LINE 通知腳本/venv, 跳過: {script}")
+        return 1
+    log_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "logs")
+    os.makedirs(log_dir, exist_ok=True)
+    shot = os.path.join(log_dir, f"epc_alert_{datetime.now():%Y%m%d_%H%M%S}.png")
+    env = dict(os.environ, PYTHONIOENCODING="utf-8")
+    print(f"[epc-alert] LINE 送出中 -> {config.ALERT_LINE_RECIPIENT} ...")
+    try:
+        r = subprocess.run([py, script, config.ALERT_LINE_RECIPIENT, text, "--out", shot],
+                           capture_output=True, timeout=config.ALERT_LINE_TIMEOUT_S, env=env)
+    except subprocess.TimeoutExpired:
+        print(f"[epc-alert] LINE 送出逾時 ({config.ALERT_LINE_TIMEOUT_S}s)。")
+        return 1
+    for ln in (r.stdout or b"").decode("utf-8", "replace").splitlines():
+        print(f"[epc-alert:line] {ln}")
+    for ln in (r.stderr or b"").decode("utf-8", "replace").splitlines():
+        print(f"[epc-alert:line:err] {ln}")
+    print(f"[epc-alert] LINE 送出完成 rc={r.returncode} (截圖: {shot})")
+    return r.returncode
+
+
 class EpcAlertHandler(TopicHandler):
     """events-epc-alert / events-epc-watch-status: LINE 通知 + 待處理單。"""
 
@@ -127,28 +159,7 @@ class EpcAlertHandler(TopicHandler):
             self._create_pending_slip(ev)
 
     def _send_line(self, text: str) -> None:
-        """LINE desktop app 傳送(send_line_app_message.py; 含 vLLM 截圖驗證)。"""
-        py, script = config.ALERT_LINE_PYTHON, config.ALERT_LINE_SCRIPT
-        if not (os.path.exists(py) and os.path.exists(script)):
-            print(f"[epc-alert] 找不到 LINE 通知腳本/venv, 跳過: {script}")
-            return 1
-        log_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "logs")
-        os.makedirs(log_dir, exist_ok=True)
-        shot = os.path.join(log_dir, f"epc_alert_{datetime.now():%Y%m%d_%H%M%S}.png")
-        env = dict(os.environ, PYTHONIOENCODING="utf-8")
-        print(f"[epc-alert] LINE 送出中 -> {config.ALERT_LINE_RECIPIENT} ...")
-        try:
-            r = subprocess.run([py, script, config.ALERT_LINE_RECIPIENT, text, "--out", shot],
-                               capture_output=True, timeout=config.ALERT_LINE_TIMEOUT_S, env=env)
-        except subprocess.TimeoutExpired:
-            print(f"[epc-alert] LINE 送出逾時 ({config.ALERT_LINE_TIMEOUT_S}s)。")
-            return 1
-        for ln in (r.stdout or b"").decode("utf-8", "replace").splitlines():
-            print(f"[epc-alert:line] {ln}")
-        for ln in (r.stderr or b"").decode("utf-8", "replace").splitlines():
-            print(f"[epc-alert:line:err] {ln}")
-        print(f"[epc-alert] LINE 送出完成 rc={r.returncode} (截圖: {shot})")
-        return r.returncode
+        return send_line_message(text)
 
     def _create_pending_slip(self, ev: dict) -> None:
         """mgr125 待處理需求單(mgr_demand_insert.py --no-rooms)。"""

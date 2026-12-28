@@ -84,6 +84,14 @@ def _canon(s: str) -> str:
 # 保留房比對用 canon 名稱 (二人/双人/繁簡統一), 避免 mgr 命名變體漏比。
 FEILEMI_RESERVED_CANON = frozenset(_canon(x) for x in FEILEMI_RESERVED)
 
+# 忽略房型 (mgr 房名): 關房/開房兩個方向都不參與決策, 也不同時警告,
+# 避免 sync 誤動 EPC 端對應房型的狀態。
+# 榕樹二人房 (mgr 名稱) 對應 EPC「榕樹四人房」(htid=21192239, roomTypeId=202324330):
+# EPC 端已於 2026-12-28 手動關房停止販售, 兩邊名稱不同無法自動比對,
+# 明確忽略, 讓 sync 不會把它開回或關掉。
+IGNORED_ROOMS = {"榕樹二人房"}
+IGNORED_ROOMS_CANON = frozenset(_canon(x) for x in IGNORED_ROOMS)
+
 
 def _match_room(pdname: str, catalog: dict) -> str | None:
     """mgr PDName -> EPC roomTypeId。回傳 None 表示比不到。
@@ -160,6 +168,8 @@ def collect_room_states(htid: str, cpid: str, dates: list[str], token: str) -> l
             print(f"  [提示] {date} property '{prop}' 比不到 CPName, 用該公司全部列。")
             scoped = rows
         for r in scoped:
+            if _canon(str(r.get("PDName") or "")) in IGNORED_ROOMS_CANON:
+                continue  # 忽略房型: 不參與關房/開房決策 (見 IGNORED_ROOMS)
             now = int(r.get("NowPdCount") or 0)
             out.append({"date": date, "pdname": str(r.get("PDName") or ""),
                         "pdid": r.get("PDID"), "now": now,
@@ -283,9 +293,13 @@ def feilemi_runs(targets: dict[str, dict[str, int]]) -> list[dict]:
 
 
 def run_phase2(htids: list[str], plans: dict, *, dry_run: bool, headless: bool,
-               wait_login_s: int) -> tuple[int, int]:
-    """EPC 同步。plans: {htid: {"mode": "close"|"qty", ...}}。回傳 (ok, bad)。"""
+               wait_login_s: int, report: dict | None = None) -> tuple[int, int]:
+    """EPC 同步。plans: {htid: {"mode": "close"|"qty", ...}}。回傳 (ok, bad)。
+
+    report: 可選 dict, 就地收集逐民宿動作明細 (供同步報告)。
+    """
     ok = bad = 0
+    rep = report if report is not None else {}
     with sync_playwright() as p:
         browser, ctx, pg, opened = open_epc_session(p, headless=headless, wait_login_s=wait_login_s)
         try:
@@ -313,12 +327,15 @@ def run_phase2(htids: list[str], plans: dict, *, dry_run: bool, headless: bool,
                         if rid is None:
                             bad += 1
                             print(f"  [警告] htid={htid} 飛樂米 EPC 目錄比不到 '{t}' 房型, 跳過。")
+                            _rep_prop(rep, htid)["unmatched"].append(t)
                             continue
                         intent = [{"roomTypeId": rid, "qty": run["qty"], "state": -1,
                                    "name": catalog.get(rid, "")}]
                         payload = _build_payload(intent, run["start"], run["end"])
                         print(f"\n[htid={htid}] {run['start']}~{run['end']} {t}房 庫存->{run['qty']}"
                               f" (上限 {FEILEMI_TYPE_CAPS[t]}): {catalog.get(rid, '')}")
+                        _rep_prop(rep, htid)["qty"].append(
+                            (run["start"], run["end"], t, run["qty"]))
                         ok, bad = _apply_payload(pg, htid, base, intent, payload, dates_for(payload, run),
                                                  dry_run, ok, bad, htid)
                     continue
@@ -332,6 +349,7 @@ def run_phase2(htids: list[str], plans: dict, *, dry_run: bool, headless: bool,
                         if rid is None:
                             bad += 1
                             print(f"  [警告] htid={htid} 房型 '{room}' 比不到 EPC roomTypeId, 跳過 (需人工)。")
+                            _rep_prop(rep, htid)["unmatched"].append(room)
                         else:
                             rids.append(rid)
                     if rids:
@@ -342,6 +360,8 @@ def run_phase2(htids: list[str], plans: dict, *, dry_run: bool, headless: bool,
                     payload = _build_payload(intent, start, end)
                     print(f"\n[htid={htid}] {start}~{end} 關房 {len(intent)} 間: "
                           f"{[i['name'] for i in intent]}")
+                    _rep_prop(rep, htid)["closes"].append(
+                        (start, end, [i["name"] for i in intent]))
                     run_dates = []
                     cd = datetime.date.fromisoformat(start)
                     ed = datetime.date.fromisoformat(end)
@@ -368,6 +388,7 @@ def run_phase2(htids: list[str], plans: dict, *, dry_run: bool, headless: bool,
                         closed_by_rid.setdefault(rid, []).extend(_runs_of_dates(closed_dates))
                     if unmatched:
                         print(f"  [警告] htid={htid} 可訂房型比不到 EPC 目錄: {unmatched} (若 EPC 已關需人工開回)")
+                        _rep_prop(rep, htid)["unmatched"].extend(unmatched)
                     span_rids: dict[tuple[str, str], list[str]] = {}
                     for rid, spans in closed_by_rid.items():
                         for span in spans:
@@ -380,6 +401,8 @@ def run_phase2(htids: list[str], plans: dict, *, dry_run: bool, headless: bool,
                         payload = _build_payload(intent, start, end)
                         print(f"\n[htid={htid}] {start}~{end} 開房 {len(intent)} 間 (mgr 可訂, EPC 原為關房): "
                               f"{[i['name'] for i in intent]}")
+                        _rep_prop(rep, htid)["opens"].append(
+                            (start, end, [i["name"] for i in intent]))
                         ok, bad = _apply_payload(pg, htid, base, intent, payload,
                                                  dates_for(payload, {"start": start, "end": end}),
                                                  dry_run, ok, bad, htid)
@@ -432,6 +455,103 @@ def _apply_payload(pg, htid: str, base: dict, intent: list, payload: dict,
     return ok, bad
 
 
+# ---- 同步報告: 收集結果 -> events-epc-watch-status (EventHandle -> 通知管理者) ----
+KAFKA_BROKERS = [b.strip() for b in os.environ.get("KAFKA_BROKERS", "192.168.1.83:29092").split(",") if b.strip()]
+TOPIC_WATCH_STATUS = os.environ.get("KAFKA_TOPIC_EPC_WATCH_STATUS", "events-epc-watch-status")
+REPORT_SOURCE = "sync-rooms-mgr-to-epc"
+
+
+def _rep_prop(rep: dict, htid: str) -> dict:
+    """報告裡每家民宿的條目(延遲建立)。"""
+    return rep.setdefault(htid, {"closes": [], "opens": [], "qty": [], "unmatched": []})
+
+
+def _md(s: str) -> str:
+    d = datetime.date.fromisoformat(s)
+    return f"{d.month}/{d.day}"
+
+
+def _span(a: str, b: str) -> str:
+    return _md(a) if a == b else f"{_md(a)}~{_md(b)}"
+
+
+def format_report_text(rep: dict, d_from: str, d_to: str, htids: list[str],
+                       ok: int, bad: int, *, started_at: str,
+                       failed: bool = False, error: str = "",
+                       notes: list[str] | None = None) -> str:
+    """報告文字(純函數, 供測試)。逐民宿列 關房/開房/庫存調整/比不到。"""
+    lines = [f"[EPC 房況同步報告] {started_at}",
+             f"範圍: {d_from} ~ {d_to} ({len(htids)} 家)"]
+    if failed:
+        lines.append("狀態: 失敗")
+        if error:
+            lines.append(f"原因: {str(error)[:200]}")
+    for h in htids:
+        prop = HTID_PROPERTY.get(h, h)
+        e = rep.get(h) or {}
+        entries = e.get("closes", []) + e.get("opens", []) + e.get("qty", [])
+        if not entries and not failed:
+            lines.append(f"\n{prop}\n  (無動作)")
+            continue
+        lines.append(f"\n{prop}")
+        for start, end, names in e.get("closes", []):
+            lines.append(f"  關房 {_span(start, end)}: {'、'.join(names)}")
+        for start, end, names in e.get("opens", []):
+            lines.append(f"  開房 {_span(start, end)}: {'、'.join(names)}")
+        for start, end, t, qty in e.get("qty", []):
+            lines.append(f"  {t}房 {_span(start, end)} 庫存 {qty}")
+        if e.get("unmatched"):
+            lines.append(f"  比不到: {'、'.join(sorted(set(e['unmatched'])))}")
+    if notes:
+        lines.extend(notes)
+    if not failed:
+        tail = "" if not bad else "(明細見 sync-rooms.log)"
+        lines.append(f"\n合計: 同步 {ok} 項, 異常 {bad} 項{tail}")
+    return "\n".join(lines)
+
+
+def build_report_event(rep: dict, d_from: str, d_to: str, htids: list[str],
+                       ok: int, bad: int, *, started_at: str,
+                       failed: bool = False, error: str = "",
+                       notes: list[str] | None = None) -> dict:
+    return {
+        "event": "sync_report",
+        "source": REPORT_SOURCE,
+        "ok": (not failed) and bad == 0,
+        "range": {"from": d_from, "to": d_to},
+        "htids": htids,
+        "summary": {"synced": ok, "bad": bad},
+        "failed": bool(failed),
+        "error": str(error or "")[:300],
+        "text": format_report_text(rep, d_from, d_to, htids, ok, bad,
+                                   started_at=started_at, failed=failed,
+                                   error=error, notes=notes),
+        "detected_at": datetime.datetime.now().astimezone().isoformat(timespec="seconds"),
+    }
+
+
+def publish_report(event: dict) -> None:
+    """sync_report 發到 events-epc-watch-status(由 EventHandle 通知管理者)。
+
+    best-effort: 發布失敗只印訊息, 不影響同步結果的 exit code。
+    """
+    try:
+        from kafka import KafkaProducer
+        producer = KafkaProducer(
+            bootstrap_servers=KAFKA_BROKERS,
+            key_serializer=lambda s: s.encode("utf-8") if isinstance(s, str) else s,
+            value_serializer=lambda v: json.dumps(v, ensure_ascii=False).encode("utf-8"),
+            request_timeout_ms=30000,
+            max_block_ms=30000,
+        )
+        producer.send(TOPIC_WATCH_STATUS, key="sync-report", value=event).get(timeout=30)
+        producer.flush(timeout=30)
+        producer.close(timeout=10)
+        print(f"[report] sync_report 已發布 -> {TOPIC_WATCH_STATUS}")
+    except Exception as exc:  # noqa: BLE001
+        print(f"[report] Kafka 發布失敗 (不影響同步結果): {exc}")
+
+
 def main(argv: list[str] | None = None) -> int:
     setup_stdio()
     ap = argparse.ArgumentParser(description="mgr125 房間狀況 -> EPC 庫存同步 (防超賣)")
@@ -442,6 +562,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--yes", action="store_true", help="跳过確認提示")
     ap.add_argument("--headless", action="store_true")
     ap.add_argument("--timeout", type=int, default=600, help="等待人工登入上限秒數")
+    ap.add_argument("--no-report", action="store_true",
+                    help="不發同步報告 (預設: 完成/失敗都發 sync_report 到 Kafka -> 通知管理者)")
     args = ap.parse_args(argv)
 
     d0 = datetime.date.fromisoformat(args.d_from)
@@ -465,6 +587,20 @@ def main(argv: list[str] | None = None) -> int:
             return 2
 
     token = mqr.DEFAULT_TOKEN
+    t0 = time.time()
+    started_at = datetime.datetime.now().astimezone().strftime("%Y-%m-%d %H:%M")
+    rep: dict = {}
+
+    def send_report(ok: int, bad: int, *, failed: bool = False, error: str = "",
+                    notes: list[str] | None = None) -> None:
+        if args.dry_run or args.no_report:
+            return
+        ev = build_report_event(rep, args.d_from, args.d_to, htids, ok, bad,
+                                started_at=started_at, failed=failed, error=error,
+                                notes=notes)
+        print(f"\n=== 報告: 發布 sync_report (耗時 {time.time() - t0:.0f}s) ===")
+        publish_report(ev)
+
     print(f"=== Phase 1: mgr125 房間檢查 ({', '.join(htids)}) {args.d_from} ~ {args.d_to} ===")
     plans: dict[str, dict] = {}
     for htid in htids:
@@ -503,13 +639,16 @@ def main(argv: list[str] | None = None) -> int:
                                "open_rooms": open_rooms}
         except mqr.AuthError as exc:
             print(f"錯誤: MGR_TOKEN 無效/過期: {exc}")
+            send_report(0, 0, failed=True, error=f"MGR_TOKEN 無效/過期: {exc}")
             return 2
         except mqr.FreeRoomError as exc:
             print(f"錯誤: {exc}")
+            send_report(0, 0, failed=True, error=str(exc))
             return 2
 
     if not plans:
         print("\n=== 完成: 區間內没有需要同步的房型 ===")
+        send_report(0, 0, notes=["區間內没有需要同步的房型"])
         return 0
 
     print(f"\n=== Phase 2: EPC 同步計劃 ===")
@@ -528,9 +667,16 @@ def main(argv: list[str] | None = None) -> int:
             print("已取消。")
             return 0
 
-    ok, bad = run_phase2(list(plans.keys()), plans, dry_run=args.dry_run,
-                         headless=args.headless, wait_login_s=args.timeout)
+    try:
+        ok, bad = run_phase2(list(plans.keys()), plans, dry_run=args.dry_run,
+                             headless=args.headless, wait_login_s=args.timeout,
+                             report=rep)
+    except Exception as exc:  # noqa: BLE001  (session 失效/未预期例外 -> 失敗報告)
+        print(f"錯誤: Phase 2 失敗: {type(exc).__name__}: {exc}")
+        send_report(0, 0, failed=True, error=f"{type(exc).__name__}: {exc}")
+        return 1
     print(f"\n=== 摘要: 同步 {ok} 項, 異常 {bad} 項 ===")
+    send_report(ok, bad, notes=(["部分驗證不符, 請人工確認 (明細見 sync-rooms.log)"] if bad else None))
     if bad:
         print("有異常項 (見上方警告/驗證不符), 請人工確認。")
         return 2
