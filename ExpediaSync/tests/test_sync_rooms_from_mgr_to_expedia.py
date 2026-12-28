@@ -2,7 +2,11 @@
 
 只測純邏輯 (名稱比對 / 連續夜分組 / 客滿判定), 不打網路、不開瀏覽器。
 """
+import datetime
+import json
+import os
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -283,6 +287,103 @@ class TestReportText(unittest.TestCase):
         self.assertFalse(ev["ok"])  # bad>0 -> ok False
         self.assertEqual(ev["summary"], {"synced": 589, "bad": 2})
         self.assertIn("合計", ev["text"])
+
+
+
+class TestGateWatchFresh(unittest.TestCase):
+    def _now(self):
+        return datetime.datetime.now().astimezone()
+
+    def test_fresh_ok(self):
+        st = {"last_run": (self._now() - datetime.timedelta(minutes=5)).isoformat(timespec="seconds")}
+        ok, reason = s.gate_watch_fresh(st, self._now())
+        self.assertTrue(ok, reason)
+
+    def test_stale(self):
+        st = {"last_run": (self._now() - datetime.timedelta(minutes=30)).isoformat(timespec="seconds")}
+        ok, reason = s.gate_watch_fresh(st, self._now())
+        self.assertFalse(ok)
+        self.assertIn("watcher", reason)
+
+    def test_missing_last_run(self):
+        ok, reason = s.gate_watch_fresh({}, self._now())
+        self.assertFalse(ok)
+        self.assertIn("last_run", reason)
+
+    def test_bad_format(self):
+        ok, reason = s.gate_watch_fresh({"last_run": "not-a-date"}, self._now())
+        self.assertFalse(ok)
+
+
+class TestGateAck(unittest.TestCase):
+    def test_no_pending_passes(self):
+        ok, _ = s.gate_ack_done({}, {})
+        self.assertTrue(ok)
+
+    def test_missing_blocks(self):
+        st = {"last_published": {"ids": ["21192239:new_booking:123"]}}
+        ok, reason = s.gate_ack_done(st, {"acked": {}})
+        self.assertFalse(ok)
+        self.assertIn("pending", reason)
+
+    def test_ok_passes(self):
+        st = {"last_published": {"ids": ["21192239:new_booking:123"]}}
+        ack = {"acked": {"21192239:new_booking:123": {"result": "ok"}}}
+        ok, _ = s.gate_ack_done(st, ack)
+        self.assertTrue(ok)
+
+    def test_noop_passes(self):
+        st = {"last_published": {"ids": ["a:b:c"]}}
+        ack = {"acked": {"a:b:c": {"result": "noop"}}}
+        ok, _ = s.gate_ack_done(st, ack)
+        self.assertTrue(ok)
+
+    def test_failed_blocks(self):
+        st = {"last_published": {"ids": ["a:b:c"]}}
+        ack = {"acked": {"a:b:c": {"result": "failed"}}}
+        ok, reason = s.gate_ack_done(st, ack)
+        self.assertFalse(ok)
+        self.assertIn("失敗", reason)
+
+    def test_mixed(self):
+        st = {"last_published": {"ids": ["a:b:1", "a:b:2"]}}
+        ack = {"acked": {"a:b:1": {"result": "ok"}}}
+        ok, reason = s.gate_ack_done(st, ack)
+        self.assertFalse(ok)
+        self.assertIn("1 筆 pending", reason)
+
+
+class TestLockHelpers(unittest.TestCase):
+    def setUp(self):
+        self._td = tempfile.TemporaryDirectory()
+        self._old_dir, self._old_lock = s.STATE_DIR, s.LOCK_FILE
+        s.STATE_DIR = self._td.name
+        s.LOCK_FILE = os.path.join(self._td.name, "booking-watch.lock")
+
+    def tearDown(self):
+        self._td.cleanup()
+        s.STATE_DIR, s.LOCK_FILE = self._old_dir, self._old_lock
+
+    def test_acquire_release(self):
+        self.assertTrue(s._acquire_lock("sync-rooms", wait_min=0, poll_sec=1))
+        data = json.loads(Path(s.LOCK_FILE).read_text(encoding="utf-8"))
+        self.assertEqual(data["holder"], "sync-rooms")
+        s._release_lock()
+        self.assertFalse(os.path.exists(s.LOCK_FILE))
+
+    def test_held_blocks(self):
+        self.assertTrue(s._acquire_lock("watcher", wait_min=0, poll_sec=1))
+        self.assertFalse(s._acquire_lock("sync-rooms", wait_min=0, poll_sec=1))
+        s._release_lock()
+
+    def test_stale_takeover(self):
+        Path(s.LOCK_FILE).write_text("999", encoding="utf-8")
+        old_ts = datetime.datetime.now().timestamp() - 30 * 60
+        os.utime(s.LOCK_FILE, (old_ts, old_ts))
+        self.assertTrue(s._acquire_lock("sync-rooms", wait_min=0, poll_sec=1))
+        data = json.loads(Path(s.LOCK_FILE).read_text(encoding="utf-8"))
+        self.assertEqual(data["holder"], "sync-rooms")
+        s._release_lock()
 
 
 if __name__ == "__main__":

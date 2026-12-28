@@ -2,6 +2,7 @@
 #   mgr125 房況 -> EPC 庫存同步 (三家民宿, 動態起日=今天 ~ 2027-09-30)。
 #   呼叫 ExpediaSync/scripts/sync_rooms_from_mgr_to_expedia.py --yes --headless;
 #   結果與 exit code 附寫 sync-rooms.log。超過結束日期後自動跳過。
+#   exit 4 = 前置 gate 阻擋 (watcher 未跑/EPC->mgr 未完成/lock 互斥), 本輪跳過 + 失敗報告。
 # 手動測試: powershell -NoProfile -ExecutionPolicy Bypass -File sync-rooms-mgr-to-epc.ps1
 $ErrorActionPreference = 'Stop'
 $Root    = Split-Path -Parent $MyInvocation.MyCommand.Path

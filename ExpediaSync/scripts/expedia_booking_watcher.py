@@ -11,6 +11,10 @@
     - session_expired : EPC session 失效且 cookie 快照恢复失败 (需人工 MFA 重登)
     - watch_error     : 其他失敗 (GraphQL / Kafka / 未预期例外)
 
+互斥/時序: 與 sync_rooms_from_mgr_to_expedia.py 共用 booking-watch.lock (lock 檔記
+holder); 有發事件時在狀態檔記 last_published.ids, 供 sync 的前置 gate 確認
+EPC->mgr (EventHandle expedia_handler) 完成後才跑 mgr->EPC 同步。
+
 Session 容錯: 每次成功執行都会經 open_epc_session 把最新 cookie 存回快照
 (state/epc-cookies.json), 加上定時使用, session 多半自动续命; 快照失效时
 ensure_login 会尝试注入恢复; 真的卡在 MFA 才发 session_expired。
@@ -110,7 +114,8 @@ def _acquire_lock() -> bool:
             _log(f"lock 存在 ({age_min:.1f} 分前), 另一輪還在跑, 跳過")
             return False
         _log("lock 残留 (上輪可能崩潰), 接管")
-    LOCK_FILE.write_text(str(os.getpid()), encoding="utf-8")
+    payload = {"pid": os.getpid(), "holder": SOURCE, "started_at": _now()}
+    LOCK_FILE.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
     return True
 
 
@@ -136,6 +141,11 @@ def _save_state(state: dict) -> None:
     tmp = STATE_FILE.with_suffix(".json.tmp")
     tmp.write_text(json.dumps(state, ensure_ascii=False, indent=1), encoding="utf-8")
     tmp.replace(STATE_FILE)
+
+
+def _event_id(ev: dict) -> str:
+    """事件唯一 id (與 EventHandle ack / sync gate 比對一致)。"""
+    return f"{ev.get('htid', '')}:{ev.get('event', '')}:{ev.get('confirmation_number', '')}"
 
 
 # ---- Kafka ----
@@ -265,6 +275,10 @@ def run_once(*, dry_run: bool = False, wait_login_s: int = 30) -> int:
     if not dry_run:
         state["last_run"] = _now()
         state["htids"] = htids
+        if booking_events:
+            # 供 sync gate: 已發布、待 EventHandle 完成 EPC->mgr 的事件 id
+            state["last_published"] = {"ts": _now(),
+                                       "ids": [_event_id(ev) for _, ev in booking_events]}
         _save_state(state)
     _log(f"完成: {len(htids)} 家, {len(booking_events)} 個事件" + (" (dry-run)" if dry_run else ""))
     return 0

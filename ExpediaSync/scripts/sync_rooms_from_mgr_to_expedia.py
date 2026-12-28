@@ -24,11 +24,21 @@
   python sync_rooms_from_mgr_to_expedia.py --from ... --to ... --yes        # 免確認
   python sync_rooms_from_mgr_to_expedia.py --from ... --to ... --headless   # 排程用
 
-Exit code: 0 全部完成; 2 有 POST 失敗/驗證不符/房型比對不到。
+前置 gate (預設開啟, --no-gate / --dry-run 跳過):
+  1) 與 expedia_booking_watcher.py 共用 booking-watch.lock 互斥: 等 watcher 輪次
+     結束才取得 lock, 同步期間 watcher 輪次自動跳過 (超過 LOCK_STALE_MIN 分視為
+     殘留可接管; 同步正常 5~10 分, 不會被接管)。
+  2) watcher last_run 需在 GATE_WATCHER_FRESH_MIN 分內 (watcher 活著)。
+  3) watcher 已發布事件 (狀態檔 last_published.ids) 需全部被 EventHandle ack
+     (epc-booking-ack.json, result=ok/noop); 有 failed 或逾時未 ack -> 阻擋本輪。
+  gate 阻擋 -> 發失敗 sync_report + exit 4 (明天 04:00 自動補; 人工排除後可 --no-gate 補跑)。
+
+Exit code: 0 全部完成; 2 有 POST 失敗/驗證不符/房型比對不到; 4 前置 gate 阻擋 (跳過本輪)。
 """
 from __future__ import annotations
 
 import argparse
+import atexit
 import datetime
 import json
 import os
@@ -66,6 +76,18 @@ FEILEMI_HTID = "35574540"
 FEILEMI_RESERVED = {"北冰洋四人房", "印度洋双人房", "天空藍双人房"}
 # 房型關鍵字 -> EPC 可售上限 (二人房 3 間, 四人房 4 間)
 FEILEMI_TYPE_CAPS = {"二人": 3, "四人": 4}
+
+# ---- 前置 gate: 與 watcher 互斥 + 確認 EPC->mgr 已完成 ----
+STATE_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "state")
+LOCK_FILE = os.path.join(STATE_DIR, "booking-watch.lock")          # 與 watcher 共用
+WATCH_STATE_FILE = os.path.join(STATE_DIR, "booking-watch-state.json")
+ACK_FILE = os.path.join(STATE_DIR, "epc-booking-ack.json")         # EventHandle 寫入
+LOCK_STALE_MIN = 25          # 與 watcher 一致: 超過視為殘留可接管
+GATE_LOCK_WAIT_MIN = 10      # 等 watcher 讓出 lock 上限
+GATE_LOCK_POLL_SEC = 30
+GATE_WATCHER_FRESH_MIN = 20  # watcher last_run 新鲜度上限 (每 15 分一輪)
+GATE_ACK_WAIT_SEC = 300      # 等 EPC->mgr ack 上限
+GATE_ACK_POLL_SEC = 30
 
 
 def _norm(s: str) -> str:
@@ -552,6 +574,86 @@ def publish_report(event: dict) -> None:
         print(f"[report] Kafka 發布失敗 (不影響同步結果): {exc}")
 
 
+# ---- gate: lock / watcher 新鲜度 / EPC->mgr ack ----
+def _load_json(path: str) -> dict:
+    try:
+        if os.path.exists(path):
+            with open(path, encoding="utf-8") as f:
+                data = json.load(f)
+            return data if isinstance(data, dict) else {}
+    except (ValueError, OSError):
+        pass
+    return {}
+
+
+def _acquire_lock(holder: str, wait_min: float, poll_sec: int = GATE_LOCK_POLL_SEC) -> bool:
+    """等 lock 空闲 (watcher 輪次結束) 後取得; 殘留 (>LOCK_STALE_MIN 分) 接管。"""
+    os.makedirs(STATE_DIR, exist_ok=True)
+    deadline = time.time() + wait_min * 60
+    while True:
+        if os.path.exists(LOCK_FILE):
+            age_min = (time.time() - os.path.getmtime(LOCK_FILE)) / 60
+            if age_min >= LOCK_STALE_MIN:
+                print(f"[lock] 殘留 lock ({age_min:.1f} 分), 接管")
+                break
+            if time.time() < deadline:
+                print(f"[lock] 被其他程序持有 ({age_min:.1f} 分前), 等 {poll_sec}s ...")
+                time.sleep(poll_sec)
+                continue
+            return False
+        break
+    payload = {"pid": os.getpid(), "holder": holder,
+               "started_at": datetime.datetime.now().astimezone().isoformat(timespec="seconds")}
+    with open(LOCK_FILE, "w", encoding="utf-8") as f:
+        json.dump(payload, f, ensure_ascii=False)
+    return True
+
+
+def _release_lock() -> None:
+    try:
+        if os.path.exists(LOCK_FILE):
+            os.remove(LOCK_FILE)
+    except OSError:
+        pass
+
+
+def gate_watch_fresh(state: dict, now: datetime.datetime,
+                     fresh_min: int = GATE_WATCHER_FRESH_MIN) -> tuple[bool, str]:
+    """watcher last_run 是否在 fresh_min 分內 (純函數, 供測試)。"""
+    last_run = str(state.get("last_run") or "")
+    if not last_run:
+        return False, "watcher 狀態檔無 last_run (watcher 可能未執行)"
+    try:
+        lr = datetime.datetime.fromisoformat(last_run)
+    except ValueError:
+        return False, f"last_run 格式無法解析: {last_run}"
+    if lr.tzinfo is not None and now.tzinfo is None:
+        now = now.replace(tzinfo=lr.tzinfo)
+    elif lr.tzinfo is None and now.tzinfo is not None:
+        lr = lr.replace(tzinfo=now.tzinfo)
+    age_min = (now - lr).total_seconds() / 60
+    if age_min > fresh_min:
+        return False, f"watcher 上次執行距現在 {age_min:.0f} 分 (> {fresh_min} 分), 資料可能過期"
+    return True, ""
+
+
+def gate_ack_done(state: dict, ack: dict) -> tuple[bool, str]:
+    """watcher 已發布事件是否都被 EventHandle ack (純函數, 供測試)。"""
+    ids = [i for i in ((state.get("last_published") or {}).get("ids") or []) if i]
+    if not ids:
+        return True, ""
+    acked = ack.get("acked")
+    acked = acked if isinstance(acked, dict) else {}
+    failed = [i for i in ids if i in acked
+              and (acked[i] or {}).get("result") not in ("ok", "noop")]
+    if failed:
+        return False, f"EPC->mgr 寫入失敗 (ids: {', '.join(failed[:5])}), mgr 資料不完整"
+    missing = [i for i in ids if i not in acked]
+    if missing:
+        return False, f"EPC->mgr 尚未處理完成 ({len(missing)} 筆 pending)"
+    return True, ""
+
+
 def main(argv: list[str] | None = None) -> int:
     setup_stdio()
     ap = argparse.ArgumentParser(description="mgr125 房間狀況 -> EPC 庫存同步 (防超賣)")
@@ -564,6 +666,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--timeout", type=int, default=600, help="等待人工登入上限秒數")
     ap.add_argument("--no-report", action="store_true",
                     help="不發同步報告 (預設: 完成/失敗都發 sync_report 到 Kafka -> 通知管理者)")
+    ap.add_argument("--no-gate", action="store_true",
+                    help="跳過前置 gate (lock 互斥 / watcher 新鲜度 / EPC->mgr ack); 人工排除後補跑用")
     args = ap.parse_args(argv)
 
     d0 = datetime.date.fromisoformat(args.d_from)
@@ -586,10 +690,50 @@ def main(argv: list[str] | None = None) -> int:
             print(f"錯誤: 未知 htid {unknown}; 對照表: {HTID_CPIDS}")
             return 2
 
-    token = mqr.DEFAULT_TOKEN
     t0 = time.time()
     started_at = datetime.datetime.now().astimezone().strftime("%Y-%m-%d %H:%M")
     rep: dict = {}
+
+    # ---- 前置 gate: lock 互斥 + watcher 跑過 + EPC->mgr 完成 ----
+    locked = False
+
+    def gate_blocked(reason: str) -> int:
+        print(f"[gate] 阻擋: {reason}")
+        if locked:
+            _release_lock()
+        if not args.no_report:
+            ev = build_report_event(rep, args.d_from, args.d_to, htids, 0, 0,
+                                    started_at=started_at, failed=True,
+                                    error=f"gate 阻擋: {reason}",
+                                    notes=["人工排除後可用 --no-gate 手動補跑"])
+            publish_report(ev)
+        return 4
+
+    if not args.no_gate and not args.dry_run:
+        print("=== Gate: lock 互斥 / watcher 新鲜度 / EPC->mgr ack ===")
+        if not _acquire_lock("sync-rooms", wait_min=GATE_LOCK_WAIT_MIN):
+            return gate_blocked(f"booking-watch.lock 被持有超過 {GATE_LOCK_WAIT_MIN} 分 (watcher 可能卡死)")
+        locked = True
+        atexit.register(_release_lock)
+        state = _load_json(WATCH_STATE_FILE)
+        ok, reason = gate_watch_fresh(state, datetime.datetime.now().astimezone())
+        if ok:
+            # ack pending: 重試等待 (EventHandle 可能還在處理 mgr 寫入)
+            deadline = time.time() + GATE_ACK_WAIT_SEC
+            while True:
+                ack = _load_json(ACK_FILE)
+                ok, reason = gate_ack_done(state, ack)
+                if ok or time.time() >= deadline:
+                    break
+                print(f"[gate] {reason}, {GATE_ACK_POLL_SEC}s 後重查 ...")
+                time.sleep(GATE_ACK_POLL_SEC)
+        if not ok:
+            return gate_blocked(reason)
+        print("[gate] 通過")
+    else:
+        print("=== Gate: 跳過 (--no-gate 或 dry-run) ===")
+
+    token = mqr.DEFAULT_TOKEN
 
     def send_report(ok: int, bad: int, *, failed: bool = False, error: str = "",
                     notes: list[str] | None = None) -> None:

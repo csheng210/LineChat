@@ -27,6 +27,47 @@ INSERT_PY = os.path.join(_REPO_ROOT, "ExpediaSync", ".venv", "Scripts", "python.
 INSERT_SCRIPT = os.path.join(_REPO_ROOT, "ExpediaSync", "scripts", "insert_expedia_booking_to_mgr_system.py")
 DELETE_SCRIPT = os.path.join(_REPO_ROOT, "ExpediaSync", "scripts", "mgr_demand_delete_rooms.py")
 
+# EPC->mgr 處理結果 ack: sync_rooms_from_mgr_to_expedia.py 的前置 gate 用
+ACK_FILE = os.path.join(_REPO_ROOT, "ExpediaSync", "state", "epc-booking-ack.json")
+ACK_KEEP = 500
+
+
+def booking_event_id(ev: dict) -> str:
+    """事件唯一 id (與 watcher _event_id / sync gate 演算法一致)。"""
+    return f"{ev.get('htid', '')}:{ev.get('event', '')}:{ev.get('confirmation_number', '')}"
+
+
+def _write_ack(ev: dict, result: str, detail: str = "") -> None:
+    """寫 ack 檔: result = ok / failed / noop。best-effort, 失敗只印訊息。"""
+    try:
+        now = datetime.now().astimezone().isoformat(timespec="seconds")
+        data: dict = {"last_ack_ts": now, "acked": {}}
+        if os.path.exists(ACK_FILE):
+            try:
+                with open(ACK_FILE, encoding="utf-8") as f:
+                    loaded = json.load(f)
+                if isinstance(loaded, dict):
+                    data = loaded
+            except Exception:  # noqa: BLE001
+                pass
+        acked = data.get("acked")
+        if not isinstance(acked, dict):
+            acked = {}
+            data["acked"] = acked
+        data["last_ack_ts"] = now
+        acked[booking_event_id(ev)] = {"result": result, "ts": now, "detail": str(detail)[:200]}
+        if len(acked) > ACK_KEEP:
+            for k in sorted(acked, key=lambda x: acked[x].get("ts") or "")[: len(acked) - ACK_KEEP]:
+                del acked[k]
+        os.makedirs(os.path.dirname(ACK_FILE), exist_ok=True)
+        tmp = ACK_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=1)
+        os.replace(tmp, ACK_FILE)
+        print(f"[epc-ack] {booking_event_id(ev)} -> {result}")
+    except Exception as exc:  # noqa: BLE001
+        print(f"[epc-ack] ack 寫入失敗 (不影響主流程): {exc}")
+
 
 def _decode(value):
     """bytes/str/dict -> dict(解析失敗回 None)。"""
@@ -100,6 +141,8 @@ class ExpediaHandler(TopicHandler):
             self._insert_to_mgr(ev)
         elif kind == "cancellation":
             self._delete_rooms_in_mgr(ev)
+        else:
+            _write_ack(ev, "noop", f"未知事件 kind={kind}")
 
     def _insert_to_mgr(self, ev: dict) -> None:
         """new_booking -> 呼叫 insert_expedia_booking_to_mgr_system.py 建 mgr125 需求單。"""
@@ -139,6 +182,7 @@ class ExpediaHandler(TopicHandler):
     def _run_script(self, script: str, ev: dict, prefix: str, label: str, timeout: int) -> None:
         if not (os.path.exists(INSERT_PY) and os.path.exists(script)):
             print(f"{prefix} 找不到 {label} 腳本/venv, 跳過: {script}")
+            _write_ack(ev, "failed", f"{label} 腳本/venv 找不到")
             return
         conf = ev.get("confirmation_number", "?")
         print(f"{prefix} #{conf} 開始 {label} 處理 ...")
@@ -151,6 +195,7 @@ class ExpediaHandler(TopicHandler):
         except subprocess.TimeoutExpired:
             print(f"{prefix} #{conf} {label} 腳本逾時 ({timeout}s)。")
             self._emit_alert(ev, "script_timeout", [f"{label} 腳本逾時 ({timeout}s)"])
+            _write_ack(ev, "failed", f"{label} 腳本逾時 ({timeout}s)")
             return
         for ln in (r.stdout or b"").decode("utf-8", "replace").splitlines():
             print(f"{prefix} {ln}")
@@ -159,7 +204,9 @@ class ExpediaHandler(TopicHandler):
         print(f"{prefix} #{conf} 完成 rc={r.returncode}")
         if r.returncode != 0:
             self._emit_alert(ev, f"{label}_failed", [f"{label} 腳本 rc={r.returncode}"])
+            _write_ack(ev, "failed", f"{label} rc={r.returncode}")
         else:
+            _write_ack(ev, "ok")
             self._notify_success(ev, "delete" if label == "delete" else "insert")
 
     def _notify_success(self, ev: dict, kind: str) -> None:
