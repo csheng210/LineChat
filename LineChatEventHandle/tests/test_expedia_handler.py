@@ -84,5 +84,38 @@ class TestWriteAck(unittest.TestCase):
                 eh.ACK_FILE = old
 
 
+class TestArchiveNotification(unittest.TestCase):
+    def test_archive_writes_file(self):
+        import tempfile
+        from pathlib import Path as _P
+        with tempfile.TemporaryDirectory() as td:
+            old = eh.NOTIF_DIR
+            eh.NOTIF_DIR = td
+            try:
+                ev = {"htid": "21192239", "event": "new_booking",
+                      "confirmation_number": "2625677105", "property": "藍海天晴"}
+                path = eh._archive_notification(ev, "insert", "[EPC 新訂單] #2625677105")
+                self.assertIsNotNone(path)
+                self.assertTrue(path.endswith("_2625677105_insert.txt"))
+                content = _P(path).read_text(encoding="utf-8")
+                self.assertIn("[EPC 新訂單] #2625677105", content)
+                self.assertIn("new_booking", content)
+            finally:
+                eh.NOTIF_DIR = old
+
+    def test_archive_missing_conf_fallback(self):
+        import tempfile
+        from pathlib import Path as _P
+        with tempfile.TemporaryDirectory() as td:
+            old = eh.NOTIF_DIR
+            eh.NOTIF_DIR = td
+            try:
+                path = eh._archive_notification({}, "delete", "text")
+                self.assertIsNotNone(path)
+                self.assertIn("_x_delete.txt", _P(path).name)
+            finally:
+                eh.NOTIF_DIR = old
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -321,6 +321,7 @@ def run_phase2(htids: list[str], plans: dict, *, dry_run: bool, headless: bool,
     report: 可選 dict, 就地收集逐民宿動作明細 (供同步報告)。
     """
     ok = bad = 0
+    noop = 0
     rep = report if report is not None else {}
     with sync_playwright() as p:
         browser, ctx, pg, opened = open_epc_session(p, headless=headless, wait_login_s=wait_login_s)
@@ -337,6 +338,8 @@ def run_phase2(htids: list[str], plans: dict, *, dry_run: bool, headless: bool,
                 while cd <= d1:
                     dates.append(cd.isoformat())
                     cd += datetime.timedelta(days=1)
+                # EPC 現值: 關房/庫存/開房 diff 用 (no-op 跳過 + 報告只列異動)
+                cur = _read_current(pg, htid, base, plan["start"], plan["end"])
 
                 if plan["mode"] == "qty":
                     rid_by_type = _match_feilemi_rids(catalog)
@@ -351,13 +354,21 @@ def run_phase2(htids: list[str], plans: dict, *, dry_run: bool, headless: bool,
                             print(f"  [警告] htid={htid} 飛樂米 EPC 目錄比不到 '{t}' 房型, 跳過。")
                             _rep_prop(rep, htid)["unmatched"].append(t)
                             continue
+                        run_dates = _date_range(run["start"], run["end"])
+                        diff_dates = qty_diff_dates(cur, rid, run["qty"], run_dates)
+                        if not diff_dates:
+                            noop += 1
+                            print(f"\n[htid={htid}] {run['start']}~{run['end']} {t}房 庫存->{run['qty']}"
+                                  f": 與 EPC 現值相同, 跳過 (不列報告)")
+                            continue
                         intent = [{"roomTypeId": rid, "qty": run["qty"], "state": -1,
                                    "name": catalog.get(rid, "")}]
                         payload = _build_payload(intent, run["start"], run["end"])
                         print(f"\n[htid={htid}] {run['start']}~{run['end']} {t}房 庫存->{run['qty']}"
-                              f" (上限 {FEILEMI_TYPE_CAPS[t]}): {catalog.get(rid, '')}")
-                        _rep_prop(rep, htid)["qty"].append(
-                            (run["start"], run["end"], t, run["qty"]))
+                              f" (上限 {FEILEMI_TYPE_CAPS[t]}): {catalog.get(rid, '')}"
+                              f" [diff {len(diff_dates)} 夜]")
+                        for ds, de in _runs_of_dates(diff_dates):
+                            _rep_prop(rep, htid)["qty"].append((ds, de, t, run["qty"]))
                         ok, bad = _apply_payload(pg, htid, base, intent, payload, dates_for(payload, run),
                                                  dry_run, ok, bad, htid)
                     continue
@@ -377,26 +388,35 @@ def run_phase2(htids: list[str], plans: dict, *, dry_run: bool, headless: bool,
                     if rids:
                         matched.setdefault((run["start"], run["end"]), []).extend(rids)
                 for (start, end), rids in sorted(matched.items()):
-                    intent = [{"roomTypeId": rid, "qty": -1, "state": 0,
-                               "name": catalog.get(rid, "")} for rid in sorted(set(rids))]
-                    payload = _build_payload(intent, start, end)
-                    print(f"\n[htid={htid}] {start}~{end} 關房 {len(intent)} 間: "
-                          f"{[i['name'] for i in intent]}")
-                    _rep_prop(rep, htid)["closes"].append(
-                        (start, end, [i["name"] for i in intent]))
-                    run_dates = []
-                    cd = datetime.date.fromisoformat(start)
-                    ed = datetime.date.fromisoformat(end)
-                    while cd <= ed:
-                        run_dates.append(cd.isoformat())
-                        cd += datetime.timedelta(days=1)
-                    ok, bad = _apply_payload(pg, htid, base, intent, payload, run_dates,
-                                             dry_run, ok, bad, htid)
+                    run_dates = _date_range(start, end)
+                    # diff: 只關 EPC 目前為開的房; 同 diff 日期的房一組一起 POST
+                    groups: dict[tuple, list[str]] = {}
+                    for rid in sorted(set(rids)):
+                        dd = tuple(close_diff_dates(cur, rid, run_dates))
+                        if dd:
+                            groups.setdefault(dd, []).append(rid)
+                    if not groups:
+                        noop += len(set(rids))
+                        print(f"\n[htid={htid}] {start}~{end} 關房 "
+                              f"{[catalog.get(r, '') for r in sorted(set(rids))]}: EPC 已全關, 跳過 (不列報告)")
+                        continue
+                    for dd, grp in sorted(groups.items()):
+                        intent = [{"roomTypeId": rid, "qty": -1, "state": 0,
+                                   "name": catalog.get(rid, "")} for rid in sorted(set(grp))]
+                        names = [i["name"] for i in intent]
+                        # POST 涵蓋 diff 區間 (含已關日期, EPC 冪等)
+                        payload = _build_payload(intent, dd[0], dd[-1])
+                        print(f"\n[htid={htid}] {_span(dd[0], dd[-1])} 關房 {len(intent)} 間: {names}"
+                              f" [diff {len(dd)} 夜]")
+                        for ds, de in _runs_of_dates(list(dd)):
+                            _rep_prop(rep, htid)["closes"].append((ds, de, names))
+                        ok, bad = _apply_payload(pg, htid, base, intent, payload,
+                                                 _date_range(dd[0], dd[-1]),
+                                                 dry_run, ok, bad, htid)
 
                 # 開房方向: mgr 有可訂空房 + EPC 目前 closed -> 開回 (state=1, qty 不動)
                 open_rooms = plan.get("open_rooms") or {}
                 if open_rooms:
-                    cur = _read_current(pg, htid, base, plan["start"], plan["end"])
                     closed_by_rid: dict[str, list[tuple[str, str]]] = {}
                     unmatched: list[str] = []
                     for room, ds in sorted(open_rooms.items()):
@@ -430,6 +450,8 @@ def run_phase2(htids: list[str], plans: dict, *, dry_run: bool, headless: bool,
                                                  dry_run, ok, bad, htid)
         finally:
             finish_session(browser, ctx, pg, opened)
+    if noop:
+        rep["_noop"] = noop
     return ok, bad
 
 
@@ -441,6 +463,37 @@ def dates_for(payload: dict, run: dict) -> list[str]:
     while cd <= d1:
         out.append(cd.isoformat())
         cd += datetime.timedelta(days=1)
+    return out
+
+
+def _date_range(start: str, end: str) -> list[str]:
+    """[start, end] 逐日 iso 字串。"""
+    out = []
+    cd = datetime.date.fromisoformat(start)
+    ed = datetime.date.fromisoformat(end)
+    while cd <= ed:
+        out.append(cd.isoformat())
+        cd += datetime.timedelta(days=1)
+    return out
+
+
+def close_diff_dates(cur: dict, rid: str, dates: list[str]) -> list[str]:
+    """dates 中 EPC 目前為開 (或無資料, 保守列入) -> 需要關房的日期。"""
+    out = []
+    for d in dates:
+        c = cur.get((str(rid), d))
+        if c is None or c.get("open"):
+            out.append(d)
+    return out
+
+
+def qty_diff_dates(cur: dict, rid: str, qty, dates: list[str]) -> list[str]:
+    """dates 中 EPC 庫存 != 目標 (或無資料, 保守列入) -> 需要調整的日期。"""
+    out = []
+    for d in dates:
+        c = cur.get((str(rid), d))
+        if c is None or c.get("inv") != qty:
+            out.append(d)
     return out
 
 
@@ -508,13 +561,14 @@ def format_report_text(rep: dict, d_from: str, d_to: str, htids: list[str],
         lines.append("狀態: 失敗")
         if error:
             lines.append(f"原因: {str(error)[:200]}")
+    changed = 0
     for h in htids:
         prop = HTID_PROPERTY.get(h, h)
         e = rep.get(h) or {}
         entries = e.get("closes", []) + e.get("opens", []) + e.get("qty", [])
-        if not entries and not failed:
-            lines.append(f"\n{prop}\n  (無動作)")
-            continue
+        if not entries and not e.get("unmatched"):
+            continue  # 無異動: 整段省略
+        changed += 1
         lines.append(f"\n{prop}")
         for start, end, names in e.get("closes", []):
             lines.append(f"  關房 {_span(start, end)}: {'、'.join(names)}")
@@ -524,11 +578,16 @@ def format_report_text(rep: dict, d_from: str, d_to: str, htids: list[str],
             lines.append(f"  {t}房 {_span(start, end)} 庫存 {qty}")
         if e.get("unmatched"):
             lines.append(f"  比不到: {'、'.join(sorted(set(e['unmatched'])))}")
+    noop = rep.get("_noop") or 0
+    if noop:
+        lines.append(f"\n(另 {noop} 項與 EPC 現值相同, 未列入)")
     if notes:
         lines.extend(notes)
     if not failed:
+        if htids:
+            lines.append(f"\n{len(htids)} 家民宿: {changed} 家有異動")
         tail = "" if not bad else "(明細見 sync-rooms.log)"
-        lines.append(f"\n合計: 同步 {ok} 項, 異常 {bad} 項{tail}")
+        lines.append(f"合計: 同步 {ok} 項, 異常 {bad} 項{tail}")
     return "\n".join(lines)
 
 
@@ -552,11 +611,37 @@ def build_report_event(rep: dict, d_from: str, d_to: str, htids: list[str],
     }
 
 
+REPORT_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                          "reports", "sync-rooms")
+
+
+def _archive_report_file(event: dict) -> None:
+    """報告文字存 reports/sync-rooms/ (best-effort, 不影響同步結果)。"""
+    try:
+        os.makedirs(REPORT_DIR, exist_ok=True)
+        r = event.get("range") or {}
+        summary = event.get("summary") or {}
+        head = (f"範圍: {r.get('from', '')} ~ {r.get('to', '')}\n"
+                f"結果: {'失敗' if event.get('failed') else '完成'} "
+                f"(同步 {summary.get('synced', 0)} 項, 異常 {summary.get('bad', 0)} 項)\n")
+        if event.get("error"):
+            head += f"錯誤: {event['error']}\n"
+        head += "-" * 40 + "\n"
+        name = datetime.datetime.now().astimezone().strftime("%Y-%m-%d_%H%M%S") + ".txt"
+        path = os.path.join(REPORT_DIR, name)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(head + (event.get("text") or "") + "\n")
+        print(f"[report] 已存檔: {path}")
+    except OSError as exc:
+        print(f"[report] 存檔失敗 (不影響同步結果): {exc}")
+
+
 def publish_report(event: dict) -> None:
     """sync_report 發到 events-epc-watch-status(由 EventHandle 通知管理者)。
 
     best-effort: 發布失敗只印訊息, 不影響同步結果的 exit code。
     """
+    _archive_report_file(event)
     try:
         from kafka import KafkaProducer
         producer = KafkaProducer(

@@ -244,6 +244,40 @@ class TestIgnoredRooms(unittest.TestCase):
         self.assertNotIn("榕樹二人房", full)
 
 
+class TestDiffHelpers(unittest.TestCase):
+    """close_diff_dates / qty_diff_dates / _date_range: diff 過濾純函式。"""
+
+    def test_date_range(self):
+        self.assertEqual(s._date_range("2027-01-01", "2027-01-03"),
+                         ["2027-01-01", "2027-01-02", "2027-01-03"])
+
+    def test_close_diff_only_open(self):
+        cur = {("1", "2027-01-01"): {"open": True, "inv": 3},
+               ("1", "2027-01-02"): {"open": False, "inv": 0}}
+        self.assertEqual(s.close_diff_dates(cur, "1", ["2027-01-01", "2027-01-02"]),
+                         ["2027-01-01"])
+
+    def test_close_diff_all_closed_empty(self):
+        cur = {("1", "2027-01-01"): {"open": False, "inv": 0}}
+        self.assertEqual(s.close_diff_dates(cur, "1", ["2027-01-01"]), [])
+
+    def test_close_diff_no_data_conservative(self):
+        self.assertEqual(s.close_diff_dates({}, "1", ["2027-01-01"]), ["2027-01-01"])
+
+    def test_qty_diff(self):
+        cur = {("1", "2027-01-01"): {"open": True, "inv": 3},
+               ("1", "2027-01-02"): {"open": True, "inv": 2}}
+        self.assertEqual(s.qty_diff_dates(cur, "1", 3, ["2027-01-01", "2027-01-02"]),
+                         ["2027-01-02"])
+
+    def test_qty_diff_match_empty(self):
+        cur = {("1", "2027-01-01"): {"open": True, "inv": 3}}
+        self.assertEqual(s.qty_diff_dates(cur, "1", 3, ["2027-01-01"]), [])
+
+    def test_qty_diff_no_data_conservative(self):
+        self.assertEqual(s.qty_diff_dates({}, "1", 3, ["2027-01-01"]), ["2027-01-01"])
+
+
 class TestReportText(unittest.TestCase):
     """format_report_text / build_report_event: 同步報告文字。"""
 
@@ -267,8 +301,18 @@ class TestReportText(unittest.TestCase):
         self.assertIn("開房 12/28~2/28: 員貝双人房", txt)
         self.assertIn("二人房 3/18~3/19 庫存 0", txt)
         self.assertIn("比不到: 榕樹二人房", txt)
-        self.assertIn("(無動作)", txt)  # 藍海風晴
+        self.assertNotIn("(無動作)", txt)
+        self.assertNotIn("藍海風晴", txt)  # 無異動: 整段省略
+        self.assertIn("3 家民宿: 2 家有異動", txt)
         self.assertIn("合計: 同步 589 項, 異常 0 項", txt)
+
+    def test_noop_line(self):
+        rep = self._rep()
+        rep["_noop"] = 7
+        txt = s.format_report_text(rep, "2026-12-28", "2027-09-30",
+                                   ["21192239", "21192356", "35574540"],
+                                   589, 0, started_at="2026-12-29 04:00")
+        self.assertIn("(另 7 項與 EPC 現值相同, 未列入)", txt)
 
     def test_failed_report(self):
         txt = s.format_report_text({}, "2026-12-28", "2027-09-30", ["21192239"],

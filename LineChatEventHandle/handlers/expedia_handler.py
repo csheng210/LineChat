@@ -31,6 +31,9 @@ DELETE_SCRIPT = os.path.join(_REPO_ROOT, "ExpediaSync", "scripts", "mgr_demand_d
 ACK_FILE = os.path.join(_REPO_ROOT, "ExpediaSync", "state", "epc-booking-ack.json")
 ACK_KEEP = 500
 
+# 訂單通知歸檔目錄 (reports/epc-booking/, gitignored)
+NOTIF_DIR = os.path.join(_REPO_ROOT, "ExpediaSync", "reports", "epc-booking")
+
 
 def booking_event_id(ev: dict) -> str:
     """事件唯一 id (與 watcher _event_id / sync gate 演算法一致)。"""
@@ -67,6 +70,23 @@ def _write_ack(ev: dict, result: str, detail: str = "") -> None:
         print(f"[epc-ack] {booking_event_id(ev)} -> {result}")
     except Exception as exc:  # noqa: BLE001
         print(f"[epc-ack] ack 寫入失敗 (不影響主流程): {exc}")
+
+
+def _archive_notification(ev: dict, kind: str, text: str):
+    """訂單通知存 reports/epc-booking/ (best-effort); 回傳存檔路徑或 None。"""
+    try:
+        os.makedirs(NOTIF_DIR, exist_ok=True)
+        conf = str(ev.get("confirmation_number") or "").strip() or "x"
+        ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+        path = os.path.join(NOTIF_DIR, f"{ts}_{conf}_{kind}.txt")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text + "\n\n--- event ---\n"
+                    + json.dumps(ev, ensure_ascii=False, indent=1) + "\n")
+        print(f"[epc-booking] 通知已存檔: {path}")
+        return path
+    except OSError as exc:
+        print(f"[epc-booking] 通知存檔失敗 (不影響主流程): {exc}")
+        return None
 
 
 def _decode(value):
@@ -215,6 +235,7 @@ class ExpediaHandler(TopicHandler):
         best-effort: 通道未設定/發送失敗只印訊息, 不影響主流程。
         """
         text = booking_notify_text(ev, kind)
+        _archive_notification(ev, kind, text)  # 本機歸檔 (與通知通道獨立)
         if not manager_notify.any_channel_ready():
             print("[epc-booking] Telegram/Gmail/LINE 都未設定, 跳過成功通知。")
             return
