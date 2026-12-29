@@ -627,7 +627,8 @@ def _archive_report_file(event: dict) -> None:
         if event.get("error"):
             head += f"錯誤: {event['error']}\n"
         head += "-" * 40 + "\n"
-        name = datetime.datetime.now().astimezone().strftime("%Y-%m-%d_%H%M%S") + ".txt"
+        _now = datetime.datetime.now().astimezone()
+        name = _now.strftime("%Y-%m-%d_%H%M%S") + f"_{_now.microsecond // 1000:03d}.txt"
         path = os.path.join(REPORT_DIR, name)
         with open(path, "w", encoding="utf-8") as f:
             f.write(head + (event.get("text") or "") + "\n")

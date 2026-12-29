@@ -77,7 +77,8 @@ def _archive_notification(ev: dict, kind: str, text: str):
     try:
         os.makedirs(NOTIF_DIR, exist_ok=True)
         conf = str(ev.get("confirmation_number") or "").strip() or "x"
-        ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+        _now = datetime.now()
+        ts = _now.strftime("%Y%m%d_%H%M%S") + f"_{_now.microsecond // 1000:03d}"
         path = os.path.join(NOTIF_DIR, f"{ts}_{conf}_{kind}.txt")
         with open(path, "w", encoding="utf-8") as f:
             f.write(text + "\n\n--- event ---\n"

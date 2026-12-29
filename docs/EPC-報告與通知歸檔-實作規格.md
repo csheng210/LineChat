@@ -28,7 +28,7 @@ POST 後驗證機制會抓出「無資料」異常)。
 ## 2. 每日報告存檔
 
 - 目錄: `ExpediaSync/reports/sync-rooms/` (gitignore: `reports/`)
-- 檔名: `YYYY-MM-DD_HHMMSS.txt` (存檔時刻)
+- 檔名: `YYYY-MM-DD_HHMMSS_mmm.txt` (存檔時刻, mmm=毫秒)
 - 內容: 頭部 (範圍 / 結果 / 同步+異常項數 / 錯誤原因) + 報告全文
 - 寫入點: `publish_report()` 開頭 `_archive_report_file()` — 正常報告、失敗報告、
   **gate 阻擋報告**都存 (只要有一輪報告就留檔)
@@ -41,7 +41,7 @@ POST 後驗證機制會抓出「無資料」異常)。
 Watcher 引發、EventHandle 發出的訂單通知 (新訂單/訂單取消) 同步存本機:
 
 - 目錄: `ExpediaSync/reports/epc-booking/`
-- 檔名: `YYYYMMDD_HHMMSS_{確認編號}_{insert|delete}.txt` (確認編號缺值用 `x`)
+- 檔名: `YYYYMMDD_HHMMSS_mmm_{確認編號}_{insert|delete}.txt` (確認編號缺值用 `x`)
 - 內容: `booking_notify_text` 全文 + `--- event ---` + 事件 JSON
 - 寫入點: `_notify_success()` 先 `_archive_notification()` **再**判斷通知通道 —
   歸檔與通道 (Telegram/Gmail/LINE) 獨立, 通道沒設定也會存
