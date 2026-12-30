@@ -86,6 +86,8 @@ def fetch_demand(dmid: int, contact: str = "", *, timeout: float = DEFAULT_TIMEO
         "keyword": (contact or "")[:1] or "　",
         "qfrom": f"{year - 1}-01-01",
         "qto": f"{year + 1}-12-31",
+        # lineuserid 必填 (svc125): none = 不過濾
+        "lineuserid": "none",
     }
     try:
         rows = _get_json("/api/Demand", params, timeout=timeout)

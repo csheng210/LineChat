@@ -51,6 +51,11 @@ from chat_vllm_anlaysis import (  # noqa: E402
 DEFAULT_RAG_DIR = Path(os.environ.get("ACTIONS_RAG_DIR",
                                       SCRIPT_DIR.parent.parent / "question_class_rag"))
 
+# line_user_map (LineChatEventHandle 累積): chat_history 同層的 line_user_map/ 目錄。
+DEFAULT_LINE_USER_MAP = Path(
+    os.environ.get("LINE_CHAT_LINE_USER_MAP_DIR",
+                   DEFAULT_CHAT_DIR.parent / "line_user_map")) / "line_user_map.json"
+
 # agent service 呼叫設定(僅標準函式庫): 透過 POST {prompt} 取得文字回答。
 DEFAULT_AGENT_TIMEOUT = float(os.environ.get("ACTIONS_AGENT_TIMEOUT", "150"))
 # 名稱 -> URL 的註冊表(環境變數為 JSON; 或 rag 目錄下 agents.json)。
@@ -247,7 +252,7 @@ def build_agent_prompt(category, pending_question, summary):
 
 
 def call_agent_data(url, prompt, timeout=DEFAULT_AGENT_TIMEOUT, chat_text=None,
-                    question=None):
+                    question=None, line_user_id=None):
     """同 call_agent, 但回傳 (文字, 錯誤, JSON字典或None)。
 
     訂房 agent 等回應帶結構欄位(state/order)的用它; 失敗回 (None, 錯誤, None)。
@@ -258,6 +263,8 @@ def call_agent_data(url, prompt, timeout=DEFAULT_AGENT_TIMEOUT, chat_text=None,
         body["chat_text"] = str(chat_text)  # 訂房等需要對話背景的 agent 用
     if question:
         body["question"] = str(question)  # 最新提問錨點(重置舊日期/民宿、意圖判定)
+    if line_user_id:
+        body["line_user_id"] = str(line_user_id)  # 建單寫入 Demand.LineUserId 用
     payload = json.dumps(body, ensure_ascii=False).encode("utf-8")
     req = urllib.request.Request(
         url, data=payload, method="POST",
@@ -309,7 +316,7 @@ def call_agent(url, prompt, timeout=DEFAULT_AGENT_TIMEOUT, chat_text=None):
 def collect_references(classification, rag_dir=DEFAULT_RAG_DIR, max_refs=3,
                        min_score=50, max_chars=6000,
                        pending_question=None, summary=None, chat_text=None,
-                       agent_timeout=DEFAULT_AGENT_TIMEOUT):
+                       agent_timeout=DEFAULT_AGENT_TIMEOUT, line_user_id=None):
     """依分類與分數挑出參考來源, 回傳 [{category, score, origin, agent, file, chars, text, note}]。
 
     每個分類先決定來源:
@@ -352,7 +359,7 @@ def collect_references(classification, rag_dir=DEFAULT_RAG_DIR, max_refs=3,
                     _q = pending_question if "query_info" in _aname else None
                     text, err, adata = call_agent_data(
                         url, prompt, timeout=agent_timeout, chat_text=chat_text,
-                        question=_q)
+                        question=_q, line_user_id=line_user_id)
                 else:
                     text, err, adata = call_agent_data(
                         url, prompt, timeout=agent_timeout)
@@ -539,7 +546,7 @@ def suggest_reply(chat_arg, *, classification=None, final_status=None,
                   max_refs=3, min_score=50, agent_timeout=DEFAULT_AGENT_TIMEOUT,
                   debug_dir=DEFAULT_DEBUG_DIR, save_debug=True,
                   start_index=None, end_index=None, start=None, end=None,
-                  chat_text=None):
+                  chat_text=None, line_user_id=None):
     """切片 -> 取參考文檔 -> 呼叫 vLLM -> 正規化。回傳 (結果 dict, 解析用文字, usage)。
 
     refs: 已收集好的參考文檔清單(第一回分類後由呼叫端用 collect_references 取得);
@@ -552,11 +559,22 @@ def suggest_reply(chat_arg, *, classification=None, final_status=None,
         source_name=chat_path.name,
     )
 
+    # line_user_id: 呼叫端未給時, 由聊天檔(民宿+顯示名)查 line_user_map 解析。
+    # map 在聊天目錄同層 parent 的 line_user_map/; DEFAULT_LINE_USER_MAP 由 CHAT_HISTORY_DIR
+    # 環境變數推導, 呼叫端用 --chat-dir 指定目錄時以實際目錄優先。
+    if line_user_id is None:
+        map_file = DEFAULT_LINE_USER_MAP
+        cand = Path(chat_dir).parent / "line_user_map" / "line_user_map.json"
+        if cand.exists() or not map_file.exists():
+            map_file = cand
+        line_user_id = resolve_line_user_id(chat_path, chat_dir=chat_dir, map_file=map_file)
+
     if refs is None:
         refs = collect_references(classification, rag_dir=rag_dir, max_refs=max_refs,
                                   min_score=min_score,
                                   pending_question=pending_question, summary=summary,
-                                  chat_text=chat_text, agent_timeout=agent_timeout)
+                                  chat_text=chat_text, agent_timeout=agent_timeout,
+                                  line_user_id=line_user_id)
     messages = build_messages(build_context(chat_text, final_status, pending_question,
                                            summary, classification), refs)
 
@@ -569,6 +587,7 @@ def suggest_reply(chat_arg, *, classification=None, final_status=None,
     used = outcome["used"]
 
     result["source"] = chat_path.name
+    result["line_user_id"] = line_user_id or ""
     result["model"] = model
     result["references"] = [
         {k: r.get(k) for k in ("category", "score", "origin", "agent", "format", "file", "chars", "note")}
@@ -617,6 +636,72 @@ _FN_SAFE_RE = re.compile(r'[\\/:*?"<>|]')
 def _fn_safe(s):
     """與 LineChatActions merge.mjs 的 FN_SAFE 一致: 非法檔名字元 -> 底線。"""
     return _FN_SAFE_RE.sub("_", str(s or "")).strip()
+
+
+def resolve_line_user_id(chat_path, chat_dir=DEFAULT_CHAT_DIR,
+                         map_file=DEFAULT_LINE_USER_MAP):
+    """聊天檔 -> line_user_map -> LINE userId (民宿+顯示名互含比對)。
+
+    來源優先序: (1) 未讀事件檔 line_user.id 直接取用; (2) 聊天檔 account/person
+    欄位; (3) 檔名 {民宿}-{YYYY_MM_DD}-{客人}.json。多筆命中取 last_seen 最新;
+    map 不存在/無命中回空字串(不挡流程)。
+    """
+    hotel = person = ""
+    try:
+        rec = json.loads(Path(chat_path).read_text("utf-8"))
+        if isinstance(rec, list):
+            # unread event file: [{event, line_user:{id,name,hotelname}, message, timestamp}, ...]
+            # Prefer line_user.id carried by the event itself (more reliable than map lookup);
+            # fall back to name/hotelname map lookup when id is missing.
+            for ev in reversed(rec):
+                lu = ev.get("line_user") if isinstance(ev, dict) else None
+                if not isinstance(lu, dict):
+                    continue
+                uid = str(lu.get("id") or "").strip()
+                if uid:
+                    return uid
+                hotel = hotel or str(lu.get("hotelname") or "")
+                person = person or str(lu.get("name") or "")
+                if hotel and person:
+                    break
+        elif isinstance(rec, dict):
+            hotel = str(rec.get("account") or "")
+            person = str(rec.get("person") or "")
+    except Exception:
+        pass
+    if not (hotel and person):
+        m = re.match(r"^(.+?)-\d{4}_\d{2}_\d{2}-(.+)$", Path(chat_path).stem)
+        if m:
+            hotel, person = hotel or m.group(1), person or m.group(2)
+    if not (hotel and person):
+        return ""
+
+    try:
+        j = json.loads(Path(map_file).read_text("utf-8"))
+    except Exception:
+        return ""
+    if not isinstance(j, dict) or not j:
+        return ""
+
+    def _inc(a, b):
+        return bool(a) and (a in b or b in a)
+
+    hits = []
+    for e in j.values():
+        if not isinstance(e, dict):
+            continue
+        names = [str(e.get("display_name") or "")] + [str(n) for n in (e.get("previous_names") or [])]
+        if not any(n and _inc(n, person) for n in names):
+            continue
+        if not _inc(str(e.get("hotelname") or ""), hotel):
+            continue
+        hits.append(e)
+    if not hits:
+        return ""
+    # 精確顯示名優先, 其後依 last_seen 新到舊。
+    hits.sort(key=lambda e: (1 if str(e.get("display_name") or "") == person else 0,
+                             str(e.get("last_seen") or "")), reverse=True)
+    return str(hits[0].get("user_id") or "").strip()
 
 
 def resolve_chat_path_by_person(hotelname, name, chat_dir=DEFAULT_CHAT_DIR):

@@ -444,6 +444,25 @@ def _add_promotions(session: requests.Session, tok: str, group: dict,
 
 # ---------- 單張需求單建單流程 ----------
 
+def _set_line_user_id(session: requests.Session, dmid: str, value: str) -> tuple[bool, str]:
+    """寫入 mgr Demand.LineUserId (複合值「民宿:userId」)。
+
+    POST /demand/changelineuserid 需 X-Requested-With header(否則 server 回 -1);
+    State>0 為成功。失敗不擋建單(呼叫端記 warning)。
+    """
+    try:
+        r = session.post(f"{BASE}/demand/changelineuserid",
+                         data={"dmid": dmid, "lineuserid": value},
+                         timeout=mrq.DEFAULT_TIMEOUT,
+                         headers={"X-Requested-With": "XMLHttpRequest"})
+        body = r.json()
+        if (body.get("State") or 0) > 0:
+            return True, ""
+        return False, f"State={body.get('State')} {body.get('Message') or ''}".strip()
+    except Exception as exc:  # noqa: BLE001 - 寫入 LineUserId 失敗不挡建單
+        return False, str(exc)
+
+
 def _create_one(session: requests.Session, group: dict, order: dict,
                 cal: _Calendar, dry_run: bool) -> dict:
     """一組(一家民宿) -> 一張需求單。回傳 group 結果 dict (status 見模組 docstring)。"""
@@ -455,13 +474,20 @@ def _create_one(session: requests.Session, group: dict, order: dict,
     adults_reported = int(order.get("adults") or 0)
     source = str(order.get("source") or "LINE").strip() or "LINE"
     memo = f"[線上訂房] {source}" + (f" {order.get('memo')}" if order.get("memo") else "")
+    # LINE userId (B2): 原始 userId 補「民宿:」前綴; 已含 ':' 視為完整複合值直接用。
+    line_uid = str(order.get("line_user_id") or "").strip()
+    lu_composite = "" if not line_uid else (
+        line_uid if ":" in line_uid else f"{group.get('cpname') or cpid}:{line_uid}")
+    if lu_composite:
+        memo += f" (LINE {lu_composite})"
     no_rooms = bool(order.get("no_rooms"))
     rooms = [] if no_rooms else group["rooms"]
 
     result = {"cpid": cpid, "cpname": group.get("cpname") or cpid, "dmid": "",
               "url": "", "rooms": [{"date": r["date"], "pdid": r["pdid"],
                                     "pdname": r["pdname"], "qty": r["qty"]} for r in rooms],
-              "adults": adults_reported, "status": "failed", "error": ""}
+              "adults": adults_reported, "status": "failed", "error": "",
+              "line_user_id": lu_composite}
 
     # 人數: 客人報的大人數 > 房型容量 -> 待處理單轉人工; 未報 -> 用房型容量。
     # 容量取「單夜最大」(該夜各房 容量x間數 加總): 多夜住同一間房不逐夜累加。
@@ -497,6 +523,8 @@ def _create_one(session: requests.Session, group: dict, order: dict,
         else:
             result["status"] = "planned"
             print(f"[dry-run] cpid={cpid} {result['cpname']}: 待處理單 (不排住房)")
+        if lu_composite:
+            print(f"[dry-run] cpid={cpid} line_user_id={lu_composite}")
         return result
 
     # 2) 建單 (server 回 401 但仍建立; 以轉址 DMID 為準)
@@ -534,6 +562,14 @@ def _create_one(session: requests.Session, group: dict, order: dict,
             timeout=mrq.DEFAULT_TIMEOUT, headers={"X-Requested-With": "XMLHttpRequest"})
         if "資料已更新" not in r.text:
             raise DemandError(f"contactupdate 失敗: {r.status_code} {r.text[:120]!r}")
+
+        # 4.5) LineUserId 複合值 (民宿:userId); 失敗只記 warning 不挡已建成的單
+        if lu_composite:
+            ok_lu, err_lu = _set_line_user_id(session, dmid, lu_composite)
+            result["line_user_id_ok"] = ok_lu
+            if not ok_lu:
+                result["line_user_id_error"] = err_lu
+                print(f"[line_user_id] dmid={dmid} 寫入失敗: {err_lu}", file=sys.stderr)
 
         # 5) 住房訂房 (manual/no_rooms: 待處理單, 不排住房)
         if not rooms:
@@ -603,6 +639,8 @@ def insert_demand(order: dict) -> dict:
             "property"/"cpid" (可選, 預設三家都找),
             "adults"(0=未報), "children", "babies", "source"("LINE"),
             "memo", "no_rooms", "dry_run",
+            "line_user_id" (可選, LINE userId 或完整複合值「民宿:userId」;
+                           建單成功後寫入 mgr Demand.LineUserId + Memo 雙保險),
             "promotion"({"discounts": [{"room", "qty", "discount", "bk_date",
             "per"(每間每晚折數, 可選), "nights"(折價夜數, 可選)]}, 可選續住優惠)}
     回傳 {"ok", "dry_run", "error", "demands": [...]} (結構見模組 docstring)。
@@ -667,6 +705,8 @@ def main(argv: list | None = None) -> int:
     p.add_argument("--babies", type=int, default=0)
     p.add_argument("--source", default="LINE", help="來源 (寫入備註; 預設 LINE)")
     p.add_argument("--memo", default="", help="額外備註")
+    p.add_argument("--line-user-id", default="",
+                   help="LINE userId (U...) 或完整複合值「民宿:userId」; 建單後寫入 Demand.LineUserId")
     p.add_argument("--no-rooms", action="store_true", help="只建需求單+聯絡人, 不排住房")
     p.add_argument("--promotion-json",
                    help='續住優惠 JSON: [{"room","qty","discount","bk_date"}...] 或 {"discounts":[...]}')
@@ -687,7 +727,8 @@ def main(argv: list | None = None) -> int:
              "rooms": rooms, "name": args.name, "tel": args.tel,
              "adults": args.adults, "children": args.children, "babies": args.babies,
              "source": args.source, "memo": args.memo,
-             "no_rooms": args.no_rooms, "dry_run": args.dry_run}
+             "no_rooms": args.no_rooms, "dry_run": args.dry_run,
+             "line_user_id": args.line_user_id}
     promo: dict | None = None
     if args.promotion_json:
         data = json.loads(args.promotion_json)
@@ -705,7 +746,9 @@ def main(argv: list | None = None) -> int:
         for d in result.get("demands") or []:
             print(f"[{d['status']}] cpid={d['cpid']} {d.get('cpname', '')} "
                   f"{d['adults']}大 DMID={d['dmid'] or '-'} {d['url'] or ''}"
-                  + (f" error={d['error']}" if d.get("error") else ""))
+                  + (f" error={d['error']}" if d.get("error") else "")
+                  + (f" line_user={d['line_user_id']}" if d.get("line_user_id") else "")
+                  + (" line_user_ok=False" if d.get("line_user_id_ok") is False else ""))
     if not result.get("ok"):
         return 2 if result.get("error") and not result.get("demands") else 1
     return 0

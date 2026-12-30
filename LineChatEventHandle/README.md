@@ -45,6 +45,14 @@ python -m venv .venv
 
 失敗時發 `ok:false` 並附 `error`。
 
+## line_user_map(userId 對照表累積)
+
+`LineMessageHandler._flush` 每批把 `events-line-message` 事件的 `line_user`
+(id/name/hotelname) 累積寫入 `Line-Data/line_user_map/line_user_map.json`(比對未讀
+不中也記, 身分以 kafka 為準), 供下游用「民宿+顯示名」解析 userId(建單寫入 mgr
+Demand.LineUserId、聊天頁需求單面板反查)。模組: `line_user_map.py`; 只有本專案會寫,
+其他程序只讀。路徑可用 `LINE_CHAT_LINE_USER_MAP_DIR` 覆蓋。
+
 ## EPC 告警處理(EpcAlertHandler)
 
 訂閱 `events-epc-alert` 與 `events-epc-watch-status`(見 `.env` 的

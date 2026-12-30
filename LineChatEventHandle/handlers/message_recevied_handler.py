@@ -417,7 +417,7 @@ def _pending_is_last_msg(chat_path, person, pending):
         return False
 
 
-def _two_round_suggest(mod, anlz, hotel, person, content, *, chat_dir, rag_dir, cls_path):
+def _two_round_suggest(mod, anlz, hotel, person, content, *, chat_dir, rag_dir, cls_path, line_user_id=""):
     """兩回模型呼叫產出建議回覆。
 
     第一回: chat_vllm_anlaysis.analyze_chat_file 問題分類;
@@ -431,6 +431,15 @@ def _two_round_suggest(mod, anlz, hotel, person, content, *, chat_dir, rag_dir, 
     chat_path = mod.resolve_chat_path_by_person(hotel, person, chat_dir=chat_dir)
     if chat_path is None:
         return {"ok": False, "error": "找不到對應的聊天紀錄檔"}, [], content, []
+    # line_user_id: event-carried userId wins; fallback to line_user_map lookup
+    # (chat file -> map). Flows into collect_references -> booking agent ->
+    # line_demand_insert --line-user-id -> mgr Demand.LineUserId.
+    line_user_id = str(line_user_id or "").strip()
+    if not line_user_id:
+        try:
+            line_user_id = mod.resolve_line_user_id(chat_path, chat_dir=chat_dir)
+        except Exception:
+            line_user_id = ""
     # step0 貼圖短路: pending 是貼圖/媒體且語意為單純正向(感謝/讚美/道別等)
     # -> 直接簡短回覆, 不進問題分類/參考內容/第二回;
     # 語意疑問/存疑或無法判斷 -> 繼續下面的分類流程。
@@ -507,6 +516,7 @@ def _two_round_suggest(mod, anlz, hotel, person, content, *, chat_dir, rag_dir, 
         pending_question=pending,
         summary=(analysis or {}).get("summary"),
         chat_text=chat_text_override,  # booking agent 需要整段對話
+        line_user_id=line_user_id,
     )
     # 第二回: 分類 + 分類內容 + 待回覆問題 -> 建議回覆
     result, _text, _usage = mod.suggest_reply(
@@ -516,6 +526,7 @@ def _two_round_suggest(mod, anlz, hotel, person, content, *, chat_dir, rag_dir, 
         final_status=(analysis or {}).get("final_status"),
         summary=(analysis or {}).get("summary"),
         chat_text=chat_text_override,
+        line_user_id=line_user_id,
         save_debug=True,
     )
     # 狀態4(defer): 模型改寫會失真(例「已幫您取消」), 直接用 agent 定稿文字
@@ -755,6 +766,7 @@ class MessageReceviedHandler(TopicHandler):
                     mod, anlz, hotel, person, content,
                     chat_dir=chat_dir, rag_dir=_RAG_DIR,
                     cls_path=config.CLASSIFICATION_MD,
+                    line_user_id=item.get("user_id", ""),
                 )
             except Exception as e:
                 result = {"ok": False, "error": str(e)}

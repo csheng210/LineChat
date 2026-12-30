@@ -885,3 +885,65 @@ class TestSuccessReportAndDeposit(unittest.TestCase):
             out = rba.execute_booking(self._state())
         self.assertEqual(out.get("deposit"), {})
         self.assertEqual(out.get("report2", ""), "")
+
+
+class TestLineUserIdPassthrough(unittest.TestCase):
+    """B3: line_user_id 從 state -> _demand_order -> call_line_demand_insert CLI。"""
+
+    def _state(self, **over):
+        base = {"conversation": "確認", "guest_name": "陳建聖", "guest_phone": "0912345678",
+                "rooms": [{"date": "2027-05-01", "room_names": ["海鷗陽台二人房"]}],
+                "adults": 0, "children": 0, "babies": 0}
+        base.update(over)
+        return base
+
+    def test_demand_order_carries_line_user_id(self):
+        order = rba._demand_order(self._state(line_user_id="U496fTEST"))
+        self.assertEqual(order["line_user_id"], "U496fTEST")
+
+    def test_demand_order_empty_when_absent(self):
+        order = rba._demand_order(self._state())
+        self.assertEqual(order["line_user_id"], "")
+
+    def test_execute_booking_passes_through(self):
+        with mock.patch.object(rba, "call_line_demand_insert",
+                               return_value=_DEMAND_BOOKED) as m:
+            rba.execute_booking(self._state(line_user_id="藍海天晴:U496fTEST"))
+        order = m.call_args[0][0]
+        self.assertEqual(order["line_user_id"], "藍海天晴:U496fTEST")
+
+    def test_call_cli_includes_flag(self):
+        captured = {}
+
+        class _P:
+            stdout = b'{"ok": true, "demands": []}'
+            returncode = 0
+            stderr = b""
+
+        def fake_run(cmd, **kw):
+            captured["cmd"] = cmd
+            return _P()
+
+        with mock.patch("subprocess.run", side_effect=fake_run):
+            rba.call_line_demand_insert(
+                {"name": "a", "tel": "b", "rooms": [],
+                 "line_user_id": "藍海天晴:U1"})
+        cmd = captured["cmd"]
+        self.assertIn("--line-user-id", cmd)
+        self.assertIn("藍海天晴:U1", cmd)
+
+    def test_call_cli_omits_flag_when_empty(self):
+        captured = {}
+
+        class _P:
+            stdout = b'{"ok": true, "demands": []}'
+            returncode = 0
+            stderr = b""
+
+        def fake_run(cmd, **kw):
+            captured["cmd"] = cmd
+            return _P()
+
+        with mock.patch("subprocess.run", side_effect=fake_run):
+            rba.call_line_demand_insert({"name": "a", "tel": "b", "rooms": []})
+        self.assertNotIn("--line-user-id", captured["cmd"])

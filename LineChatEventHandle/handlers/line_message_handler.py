@@ -23,6 +23,7 @@ from datetime import datetime
 
 import config
 from handlers.sync_handler import SyncTriggerHandler, _iso
+from line_user_map import LineUserMap
 from sync_trigger import trigger_sync_once
 
 
@@ -208,6 +209,8 @@ class LineMessageHandler(SyncTriggerHandler):
     def __init__(self, producer, topics) -> None:
         super().__init__(producer, topics)
         self._messages = []   # 本批累積的已解析訊息
+        # line_user_map: userId <-> 民宿+顯示名 (啟動時載入既有檔, _flush 每批累積寫回)。
+        self._user_map = LineUserMap.load(config.LINE_USER_MAP_FILE)
 
     def on_ingest(self, value, topic: str) -> None:
         parsed = _parse_message(value)
@@ -227,6 +230,18 @@ class LineMessageHandler(SyncTriggerHandler):
         batch = list(self._messages)
         params = self.trigger_params()
         self._reset()
+
+        # 0) line_user_map 累積: 每則事件的 line_user 都記(比對未讀不中也記, 身分以 kafka 為準)。
+        recorded = 0
+        for parsed in batch:
+            lu = ((parsed.get("value") or {}).get("line_user")) or {}
+            if self._user_map.record(lu.get("id"), lu.get("name"), lu.get("hotelname")):
+                recorded += 1
+        if recorded:
+            try:
+                self._user_map.save()
+            except Exception as e:
+                print(f"[line_user_map] 寫入失敗: {e}")
 
         # 1) 觸發「只同步未讀」
         try:

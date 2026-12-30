@@ -64,6 +64,7 @@ def is_deferring(last_says: str) -> bool:
 
 class BookingState(TypedDict, total=False):
     conversation: str      # 整段聊天紀錄(外部带入; 無狀態, 每次重抽)
+    line_user_id: str      # LINE userId (上游由 line_user_map 解析带入; 建單寫入 mgr Demand.LineUserId)
     guest_name: str        # 旅客大名
     guest_phone: str       # 手機
     adults: int            # 大人民數 (0=未報; 下訂時以房型人數為備援)
@@ -756,6 +757,8 @@ def call_line_demand_insert(order: dict, *, timeout: int = _DEMAND_TIMEOUT) -> d
            "--children", str(int(order.get("children") or 0)),
            "--babies", str(int(order.get("babies") or 0)),
            "--source", str(order.get("source") or "LINE")]
+    if order.get("line_user_id"):
+        cmd += ["--line-user-id", str(order["line_user_id"])]
     if order.get("memo"):
         cmd += ["--memo", str(order["memo"])]
     promo = order.get("promotion") or {}
@@ -781,7 +784,8 @@ def _demand_order(state: BookingState) -> dict:
              "adults": int(state.get("adults") or 0),
              "children": int(state.get("children") or 0),
              "babies": int(state.get("babies") or 0),
-             "source": "LINE"}
+             "source": "LINE",
+             "line_user_id": str(state.get("line_user_id") or "")}
     # 續住優惠: 確定性 rule_discounts(不問模型); 無空房檢查價格時現查
     # (狀態3 重新起跑時 state 沒帶 vacancy); 算失敗 -> 不折, 不挡建單。
     prices = (state.get("vacancy") or {}).get("prices") or []
@@ -1033,7 +1037,8 @@ def build_graph():
 
 # ---------- 對外主函式 ----------
 
-def run_detail(prompt: str, *, chat_text: str = "", force_fallback: bool = False) -> dict:
+def run_detail(prompt: str, *, chat_text: str = "", force_fallback: bool = False,
+               line_user_id: str = "") -> dict:
     """執行訂房狀態機, 回傳明細 dict:
 
     {"state": "missing|confirm|unavailable|defer|book", "report": "回覆文字",
@@ -1046,7 +1051,8 @@ def run_detail(prompt: str, *, chat_text: str = "", force_fallback: bool = False
     完整+已確認=book(狀態3)。
     """
     conversation = str(chat_text or "").strip() or str(prompt or "")
-    state: BookingState = {"conversation": conversation, "force_fallback": force_fallback}
+    state: BookingState = {"conversation": conversation, "force_fallback": force_fallback,
+                           "line_user_id": str(line_user_id or "").strip()}
 
     def _order(s: dict) -> dict:
         return {"guest_name": str(s.get("guest_name") or ""),
@@ -1095,11 +1101,12 @@ def run_detail(prompt: str, *, chat_text: str = "", force_fallback: bool = False
     return {"state": "missing", "report": "[訂房 agent] 無法產生回覆, 請稍後再試。", "order": {}}
 
 
-def run(prompt: str, *, chat_text: str = "", force_fallback: bool = False) -> str:
+def run(prompt: str, *, chat_text: str = "", force_fallback: bool = False,
+        line_user_id: str = "") -> str:
     """執行訂房狀態機, 回傳回覆文字(run_detail 的 report 欄位)。
 
     conversation 優先用 chat_text(整段聊天紀錄), 沒有則用 prompt。
     force_fallback=True 跳過 LLM 抽取(規則式, 除錯/備援用)。
     """
-    return run_detail(prompt, chat_text=chat_text,
-                      force_fallback=force_fallback)["report"]
+    return run_detail(prompt, chat_text=chat_text, force_fallback=force_fallback,
+                      line_user_id=line_user_id)["report"]

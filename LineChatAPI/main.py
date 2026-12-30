@@ -42,6 +42,7 @@ class BookingReportRequest(BaseModel):
     prompt: str = Field(..., description="訂房提示詞(客人待答問題/對話摘要)")
     chat_text: str = Field("", description="整段聊天紀錄(優先用來抽訂房欄位與確認性)")
     fallback: bool = Field(False, description="True 時跳過 LLM 抽取, 只用規則式備援")
+    line_user_id: str = Field("", description="LINE userId (U...; 上游 line_user_map 解析; 建單寫入 Demand.LineUserId)")
 
 
 class QueryInfoRequest(BaseModel):
@@ -131,7 +132,8 @@ def room_report(req: OrderReportRequest):
 
 @app.post("/api/room/booking")
 def room_booking(req: BookingReportRequest):
-    d = upenghu_lib.room_booking_detail(req.prompt, req.chat_text, req.fallback)
+    d = upenghu_lib.room_booking_detail(req.prompt, req.chat_text, req.fallback,
+                                        line_user_id=req.line_user_id)
     return {"report": d.get("report", ""), "state": d.get("state", ""),
             "order": d.get("order") or {}, "booking": d.get("booking") or {},
             "report2": d.get("report2", ""), "deposit": d.get("deposit") or {}}
