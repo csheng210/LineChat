@@ -107,6 +107,27 @@ def demand_billing(dmid: int):
     return demand_link_lib.demand_billing(dmid)
 
 
+@app.get("/api/demands/search")
+def demands_search(q: str = Query("", description="關鍵字 (姓名/電話)")):
+    """手動連結 (D): mgr listkeyword 關鍵字搜尋需求單。"""
+    return demand_link_lib.search_demands_ui(q)
+
+
+@app.get("/api/demands/{dmid}/preview")
+def demand_preview(dmid: int, contact: str = Query("")):
+    """手動連結 (D): 需求單基本資料 + 現有 LineUserId (覆蓋判斷)。"""
+    return demand_link_lib.demand_preview(dmid, contact)
+
+
+@app.post("/api/chats/{file_name}/link-demand")
+def chat_link_demand(file_name: str, payload: dict = Body(...)):
+    """手動連結 (D): 把聊天複合值寫進指定 dmid 的 LineUserId。"""
+    dmid = int(payload.get("dmid") or 0)
+    if not dmid:
+        raise HTTPException(status_code=400, detail="需要 dmid")
+    return demand_link_lib.link_demand_to_chat(file_name, dmid)
+
+
 @app.get("/api/media/{rel_path:path}")
 def get_media(rel_path: str):
     """提供 chat_media/ 下的圖片本機副本(僅限 MEDIA_DIR 內的檔案)。"""

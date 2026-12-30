@@ -117,3 +117,54 @@ class TestDemandBilling(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class TestResolveComposite(unittest.TestCase):
+    def test_composite(self):
+        class _Cvs:
+            @staticmethod
+            def resolve_line_user_id(path, chat_dir=None, map_file=None):
+                return "Ux"
+        with mock.patch.object(dll, "_resolve_actions_suggest", return_value=_Cvs()), \
+             mock.patch.object(dll, "_load_map", return_value={"Ux": {"hotelname": "藍海天晴"}}), \
+             mock.patch.object(dll.chat_lib, "_chat_path", return_value=Path("x.json")):
+            r = dll.resolve_composite("f.json")
+        self.assertEqual(r["composite"], "藍海天晴:Ux")
+
+    def test_no_uid(self):
+        with mock.patch.object(dll, "_resolve_actions_suggest", return_value=None), \
+             mock.patch.object(dll.chat_lib, "_chat_path", return_value=Path("x.json")):
+            r = dll.resolve_composite("f.json")
+        self.assertEqual(r["userId"], "")
+        self.assertIn("note", r)
+
+
+class TestLinkDemand(unittest.TestCase):
+    def test_post_payload(self):
+        resp = mock.Mock(status_code=200)
+        resp.json.return_value = {"State": True}
+        with mock.patch.object(dll, "resolve_composite",
+                               return_value={"userId": "Ux", "composite": "藍海天晴:Ux"}), \
+             mock.patch.object(dll, "_token", return_value="tok"), \
+             mock.patch.object(dll.requests, "post", return_value=resp) as m:
+            r = dll.link_demand_to_chat("f.json", 52728)
+        self.assertTrue(r["ok"])
+        _a, kwargs = m.call_args
+        self.assertEqual(kwargs["data"]["dmid"], 52728)
+        self.assertEqual(kwargs["data"]["lineuserid"], "藍海天晴:Ux")
+
+    def test_no_uid_raises(self):
+        with mock.patch.object(dll, "resolve_composite",
+                               return_value={"userId": "", "note": "no map"}):
+            with self.assertRaises(HTTPException):
+                dll.link_demand_to_chat("f.json", 1)
+
+
+class TestSearchDemandsUi(unittest.TestCase):
+    def test_empty(self):
+        r = dll.search_demands_ui("  ")
+        self.assertEqual(r["rows"], [])
+
+    def test_rows(self):
+        with mock.patch.object(dll.demand_api, "search_demands", return_value=[{"dmid": 1}]):
+            r = dll.search_demands_ui("陳")
+        self.assertEqual(r["rows"], [{"dmid": 1}])

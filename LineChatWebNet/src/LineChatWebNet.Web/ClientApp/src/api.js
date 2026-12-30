@@ -230,3 +230,27 @@ export async function getDemandBilling(dmid) {
   const data = await res.json().catch(() => ({}))
   return { httpStatus: res.status, ok: res.ok, ...data }
 }
+
+// 手動連結 (D): 關鍵字搜尋需求單 / 預覽 / 寫入複合值
+export async function searchDemands(keyword) {
+  const res = await fetch('/api/demands/search?q=' + encodeURIComponent(keyword || ''))
+  const data = await res.json().catch(() => ({}))
+  return { httpStatus: res.status, ok: res.ok, ...data }
+}
+
+export async function previewDemand(dmid, contact) {
+  const res = await fetch('/api/demands/' + encodeURIComponent(dmid) + '/preview?contact='
+    + encodeURIComponent(contact || ''))
+  const data = await res.json().catch(() => ({}))
+  return { httpStatus: res.status, ok: res.ok, ...data }
+}
+
+export async function linkDemand(chatFile, dmid) {
+  const res = await fetch('/api/chats/' + encodeURIComponent(chatFile) + '/link-demand', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ dmid }),
+  })
+  const data = await res.json().catch(() => ({}))
+  return { httpStatus: res.status, ok: res.ok, ...data }
+}

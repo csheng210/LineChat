@@ -25,6 +25,8 @@ from uPenghu_mgr.api_clients import demand_api, demand_billing_api
 
 MGR_BASE = os.environ.get("MGR_DEMAND_BASE", "http://mgr125.u-penghu.tw")
 LINE_USER_ID_URL = f"{MGR_BASE}/demand/listlineuserid"
+CHANGE_URL = f"{MGR_BASE}/demand/changelineuserid"
+SEARCH_TIMEOUT = 75.0  # listkeyword 全掃描慢 (命中多時 30s+), 給較寬 timeout
 DEFAULT_TIMEOUT = 25.0
 
 
@@ -109,10 +111,11 @@ def demands_for_chat(file_name: str, *, timeout: float = DEFAULT_TIMEOUT) -> dic
         except Exception:
             uid = ""
     if not uid:
-        return {"userId": "", "composite": "", "demands": [],
+        return {"userId": "", "composite": "", "resolvedComposite": "", "demands": [],
                 "note": "line_user_map 解析不到 userId (聊天檔名稱/(map)無符合entry)"}
     entry = _load_map().get(uid) or {}
     hotel = str(entry.get("hotelname") or "").strip()
+    resolved = f"{hotel}:{uid}" if hotel else ""
     tried: list[dict] = []
     for h in _hotel_variants(hotel):
         composite = f"{h}:{uid}"
@@ -120,8 +123,9 @@ def demands_for_chat(file_name: str, *, timeout: float = DEFAULT_TIMEOUT) -> dic
         tried.append({"composite": composite, "count": len(rows)})
         if rows:
             return {"userId": uid, "hotel": h, "composite": composite,
-                    "demands": rows, "tried": tried}
-    return {"userId": uid, "composite": "", "demands": [], "tried": tried,
+                    "resolvedComposite": resolved, "demands": rows, "tried": tried}
+    return {"userId": uid, "composite": "", "resolvedComposite": resolved,
+            "demands": [], "tried": tried,
             "note": f"userId 已解析但 listlineuserid 無符合單 (試過 {len(tried)} 個複合值)"}
 
 
@@ -141,3 +145,78 @@ def demand_billing(dmid: int) -> dict:
         raise HTTPException(status_code=502, detail="消費明細查詢失敗: %s" % exc) from exc
     return {"dmid": dmid, "text": text,
             "company": data.get("company") or "", "contact": data.get("contact") or ""}
+
+
+def resolve_composite(file_name: str) -> dict:
+    """手動連結: 聊天檔 -> {userId, composite, hotel} (獨立於有無需求單)。
+
+    composite 用 map 原值 hotelname (讀端變體逐個嘗試時原值最先, 寫這串最穩)。
+    """
+    path = chat_lib._chat_path(file_name)
+    cvs = _resolve_actions_suggest()
+    uid = ""
+    if cvs is not None:
+        try:
+            uid = str(cvs.resolve_line_user_id(
+                path, chat_dir=str(chat_lib.CHAT_HISTORY_DIR),
+                map_file=map_file()) or "").strip()
+        except Exception:
+            uid = ""
+    if not uid:
+        return {"userId": "", "composite": "", "hotel": "",
+                "note": "line_user_map 解析不到 userId (聊天檔名稱/(map)無符合entry)"}
+    entry = _load_map().get(uid) or {}
+    hotel = str(entry.get("hotelname") or "").strip()
+    return {"userId": uid, "hotel": hotel, "composite": f"{hotel}:{uid}"}
+
+
+def search_demands_ui(keyword: str, *, timeout: float = SEARCH_TIMEOUT) -> dict:
+    """手動連結: mgr listkeyword 關鍵字搜尋 (姓名/電話) -> 需求單列。"""
+    kw = (keyword or "").strip()
+    if not kw:
+        return {"keyword": kw, "rows": [], "note": "請輸入關鍵字 (姓名/電話)"}
+    try:
+        rows = demand_api.search_demands(kw, timeout=timeout)
+    except HTTPException:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=502, detail=f"搜尋失敗: {exc}") from exc
+    return {"keyword": kw, "rows": rows}
+
+
+def demand_preview(dmid: int, contact: str = "", *, timeout: float = DEFAULT_TIMEOUT) -> dict:
+    """手動連結: 需求單基本資料 + 現有 LineUserId (覆蓋判斷用)。"""
+    row = demand_billing_api.fetch_demand(dmid, contact, timeout=timeout)
+    bk = demand_billing_api.fetch_productbk(dmid, timeout=timeout) or []
+    bk0 = bk[0] if bk else {}
+    return {"dmid": int(dmid),
+            "contact": str((row or {}).get("ContactName") or bk0.get("ContactName") or ""),
+            "company": str((row or {}).get("CompanyName") or bk0.get("CPName") or ""),
+            "lineuserid": str((row or {}).get("LineUserId") or "").strip(),
+            "travel_start": str((row or {}).get("TravelStart") or "")[:10],
+            "travel_end": str((row or {}).get("TravelEnd") or "")[:10],
+            "found": bool(row or bk)}
+
+
+def link_demand_to_chat(file_name: str, dmid: int, *, timeout: float = DEFAULT_TIMEOUT) -> dict:
+    """手動連結: 把聊天的複合值寫進 dmid 的 LineUserId (POST changelineuserid)。"""
+    res = resolve_composite(file_name)
+    if not res.get("userId"):
+        raise HTTPException(status_code=400, detail=res.get("note") or "解析不到 userId")
+    dmid = int(dmid)
+    token = _token()
+    if not token:
+        raise HTTPException(status_code=502, detail="未提供 MGR_TOKEN")
+    h = demand_api.build_headers(token)
+    h["X-Requested-With"] = "XMLHttpRequest"
+    try:
+        r = requests.post(CHANGE_URL, data={"dmid": dmid, "lineuserid": res["composite"]},
+                          headers=h, timeout=timeout)
+    except requests.RequestException as exc:
+        raise HTTPException(status_code=502, detail=f"mgr 請求失敗: {exc}") from exc
+    body = r.json() if r.status_code == 200 else {}
+    ok = bool(body.get("State"))
+    if not ok and r.status_code != 200:
+        raise HTTPException(status_code=502, detail=f"mgr HTTP {r.status_code}")
+    return {"ok": ok, "dmid": dmid, "composite": res["composite"],
+            "detail": f"HTTP {r.status_code} {str(body)[:120]}"}

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import './App.css'
-import { analyzeAndSuggest, analyzeChat, appendChatMessage, getAnalysis, getReplyMode, getChatDemands, getDemandBilling, sendChatMessage, setReplyMode, triggerSyncKafka, getSyncedLatest, suggestReply, getLatest } from './api.js'
+import { analyzeAndSuggest, analyzeChat, appendChatMessage, getAnalysis, getReplyMode, getChatDemands, getDemandBilling, searchDemands, previewDemand, linkDemand, sendChatMessage, setReplyMode, triggerSyncKafka, getSyncedLatest, suggestReply, getLatest } from './api.js'
 
 const MOBILE_MQ = '(max-width: 860px)' // <= 此寬度走行動版: 左右面板改為 overlay
 const isMobileViewport = () =>
@@ -141,6 +141,21 @@ function App() {
   const billingReqRef = useRef(0)                          // 防舊回應覆蓋新請求
   const demandsCacheRef = useRef({}) // A: 聊天檔 -> 需求單清單快取 (session 內)
   const demandsInflightRef = useRef({}) // 聊天檔 -> 進行中請求 (去重)
+  // ---- 手動連結 modal (D) ----
+  const [linkOpen, setLinkOpen] = useState(false)
+  const [linkQuery, setLinkQuery] = useState('')
+  const [linkRows, setLinkRows] = useState(null)
+  const [linkBusy, setLinkBusy] = useState(false)
+  const [linkError, setLinkError] = useState('')
+  const [linkSel, setLinkSel] = useState(null)
+  const [linkPrev, setLinkPrev] = useState(null)
+  const [linkPrevBusy, setLinkPrevBusy] = useState(false)
+  const [linkBilling, setLinkBilling] = useState('')
+  const [linkBillingBusy, setLinkBillingBusy] = useState(false)
+  const [linkApplyBusy, setLinkApplyBusy] = useState(false)
+  const [linkMsg, setLinkMsg] = useState('')
+  const [linkConfirm, setLinkConfirm] = useState(false)
+  const linkReqRef = useRef(0)
   const [pickRange, setPickRange] = useState(true) // 範圍點選模式
   const [picked, setPicked] = useState([]) // 依點選順序最多兩則: { index, date, time }
   const [syncing, setSyncing] = useState(false)
@@ -807,12 +822,17 @@ function App() {
   function onDemandsToggle() {
     const next = !demandsOpen
     setDemandsOpen(next)
-    if (next) loadDemands({ force: !demandsCacheRef.current[selectedRef.current] })
+    if (!next) return
+    // 剛好只有 1 筆: 開抽屜後直接到消費明細
+    const list = (demandsData && demandsData.demands) || []
+    if (list.length === 1) openBilling(list[0])
+    else loadDemands({ force: !demandsCacheRef.current[selectedRef.current] })
   }
 
   // 切換聊天对象時: 重設抽屜明細狀態; 抽屜開著就重載, 沒快取則背景預載
   useEffect(() => {
     resetBillingView()
+    resetLinkState()
     setDemandsData(null)
     setDemandsError('')
     if (!selected) return
@@ -845,6 +865,87 @@ function App() {
       .catch((e) => { if (reqId === billingReqRef.current) setBillingError(e.message) })
       .finally(() => { if (reqId === billingReqRef.current) setBillingBusy(false) })
   }
+  // ---- 手動連結 (D): 搜尋 -> 預覽 -> 連結 ----
+  function resetLinkState() {
+    ++linkReqRef.current
+    setLinkOpen(false)
+    setLinkQuery('')
+    setLinkRows(null)
+    setLinkSel(null)
+    setLinkPrev(null)
+    setLinkBilling('')
+    setLinkError('')
+    setLinkMsg('')
+    setLinkConfirm(false)
+    setLinkBusy(false)
+    setLinkPrevBusy(false)
+    setLinkBillingBusy(false)
+    setLinkApplyBusy(false)
+  }
+
+  function openLinkModal() {
+    resetLinkState()
+    setLinkOpen(true)
+    setLinkQuery((detail && detail.person) || '')
+    if (selected && !demandsCacheRef.current[selected]) loadDemands({ background: true })
+  }
+
+  async function onLinkSearch() {
+    const kw = linkQuery.trim()
+    if (!kw) { setLinkError('請輸入關鍵字 (姓名/電話)'); return }
+    setLinkBusy(true); setLinkError(''); setLinkRows(null)
+    setLinkSel(null); setLinkPrev(null); setLinkBilling(''); setLinkConfirm(false); setLinkMsg('')
+    try {
+      const r = await searchDemands(kw)
+      if (r.ok) setLinkRows(r.rows || [])
+      else setLinkError(r.detail || r.note || ('搜尋失敗 (HTTP ' + r.httpStatus + ')'))
+    } catch (e) { setLinkError(e.message) }
+    finally { setLinkBusy(false) }
+  }
+
+  function onSelectLinkRow(d) {
+    setLinkSel(d); setLinkPrev(null); setLinkBilling(''); setLinkConfirm(false); setLinkMsg('')
+    const reqId = ++linkReqRef.current
+    setLinkPrevBusy(true)
+    previewDemand(d.dmid, d.contact)
+      .then((r) => { if (reqId === linkReqRef.current) setLinkPrev(r) })
+      .catch((e) => { if (reqId === linkReqRef.current) setLinkPrev({ ok: false, detail: e.message }) })
+      .finally(() => { if (reqId === linkReqRef.current) setLinkPrevBusy(false) })
+  }
+
+  function onLoadLinkBilling() {
+    if (!linkSel || linkBillingBusy) return
+    setLinkBillingBusy(true); setLinkBilling('')
+    getDemandBilling(linkSel.dmid)
+      .then((r) => setLinkBilling(r.ok && r.text ? r.text : (r.detail || r.note || '明細查詢失敗')))
+      .catch((e) => setLinkBilling(e.message))
+      .finally(() => setLinkBillingBusy(false))
+  }
+
+  function linkNeedsConfirm() {
+    const cur = ((linkPrev && linkPrev.lineuserid) || '').trim()
+    const comp = (demandsData && demandsData.resolvedComposite) || ''
+    return !!(cur && cur !== comp)
+  }
+
+  function onLinkApply() {
+    if (!linkSel || linkApplyBusy) return
+    if (linkNeedsConfirm() && !linkConfirm) { setLinkConfirm(true); return }
+    setLinkApplyBusy(true); setLinkMsg(''); setLinkConfirm(false)
+    linkDemand(selected, linkSel.dmid)
+      .then((r) => {
+        if (r.ok) {
+          setLinkMsg('已連結 #' + linkSel.dmid + ' -> ' + (r.composite || ''))
+          if (selected) delete demandsCacheRef.current[selected]
+          if (demandsOpen) loadDemands({ force: true })
+        } else {
+          setLinkMsg(r.detail || r.note || ('連結失敗 (HTTP ' + r.httpStatus + ')'))
+        }
+      })
+      .catch((e) => setLinkMsg(e.message))
+      .finally(() => setLinkApplyBusy(false))
+  }
+
   return (
     <div className="app-root">
       <header className="topbar">
@@ -967,6 +1068,83 @@ function App() {
       </aside>
       </>
       )}
+      {linkOpen && (
+      <div className="lk-overlay" onClick={resetLinkState}>
+        <div className="lk-modal" role="dialog" aria-label="手動連結需求單" onClick={(e) => e.stopPropagation()}>
+          <div className="lk-head">
+            <strong>手動連結需求單</strong>
+            <span className="lk-ctx" title="將寫入需求單 LineUserId 的複合值">
+              {(detail && detail.person) || ''} ・ {(demandsData && (demandsData.resolvedComposite || demandsData.userId)) || '解析不到 userId'}
+            </span>
+            <button className="lk-close" onClick={resetLinkState} aria-label="關閉">×</button>
+          </div>
+          <div className="lk-search">
+            <input
+              className="lk-input"
+              type="search"
+              value={linkQuery}
+              placeholder="用暱稱 / 姓名 / 電話搜尋需求單"
+              onChange={(e) => setLinkQuery(e.target.value)}
+              onKeyDown={(e) => { if (e.key === 'Enter') onLinkSearch() }}
+            />
+            <button className="lk-go" onClick={onLinkSearch} disabled={linkBusy}>{linkBusy ? '搜尋中…' : '搜尋'}</button>
+          </div>
+          <div className="lk-tip">mgr 關鍵字比對較慢: 完整姓名或電話最快, 單一字數可能需数十秒</div>
+          <div className="lk-body">
+            <div className="lk-list">
+              {linkError && <p className="demands-note err">{linkError}</p>}
+              {linkBusy && <p className="demands-note">搜尋中…</p>}
+              {linkRows && !linkRows.length && <p className="demands-note">沒有符合的需求單</p>}
+              {(linkRows || []).map((d) => (
+                <div
+                  key={d.dmid}
+                  className={'lk-row' + (linkSel && linkSel.dmid === d.dmid ? ' sel' : '')}
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => onSelectLinkRow(d)}
+                  onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onSelectLinkRow(d) } }}
+                >
+                  <span className="demands-dmid">#{d.dmid}</span>
+                  <span className="demands-main">{d.contact} <span className="demands-co">{d.company}</span></span>
+                  <span className="demands-dates">{d.start}~{d.end}</span>
+                  <span className="demands-state">{d.state}</span>
+                </div>
+              ))}
+            </div>
+            <div className="lk-prev">
+              {linkPrevBusy && <p className="demands-note">載入預覽…</p>}
+              {!linkPrevBusy && linkPrev && !linkPrev.ok && <p className="demands-note err">{linkPrev.detail || '預覽失敗'}</p>}
+              {!linkPrevBusy && linkPrev && linkPrev.ok && (
+                <>
+                  <div className="lk-line">{linkPrev.contact} <span className="demands-co">{linkPrev.company}</span></div>
+                  <div className="lk-line">{linkPrev.travel_start} ~ {linkPrev.travel_end}</div>
+                  <div className="lk-line" title="需求單現有的 LineUserId">目前 LineUserId: {linkPrev.lineuserid || '(空)'}</div>
+                  <button className="lk-bill" onClick={onLoadLinkBilling} disabled={linkBillingBusy}>{linkBillingBusy ? '明細載入中…' : '看消費明細'}</button>
+                  {linkBilling && <pre className="billing-text lk-bill-text">{linkBilling}</pre>}
+                  {linkConfirm && (
+                    <div className="lk-warn">
+                      此單目前連結 {linkPrev.lineuserid}，確定覆蓋為 {(demandsData && demandsData.resolvedComposite) || ''}？
+                      <button className="lk-warn-ok" onClick={onLinkApply}>確定覆蓋</button>
+                      <button className="lk-warn-no" onClick={() => setLinkConfirm(false)}>取消</button>
+                    </div>
+                  )}
+                </>
+              )}
+              {linkMsg && <p className={'lk-msg' + (linkMsg.indexOf('已連結') === 0 ? ' ok' : ' err')}>{linkMsg}</p>}
+            </div>
+          </div>
+          <div className="lk-foot">
+            <button
+              className="lk-apply"
+              disabled={!linkSel || linkApplyBusy || !(demandsData && demandsData.resolvedComposite)}
+              onClick={onLinkApply}
+            >
+              {linkApplyBusy ? '連結中…' : '加入連結'}
+            </button>
+          </div>
+        </div>
+      </div>
+      )}
       <div className="app">
       {sidebarOpen && (
       <aside className="sidebar" style={isMobile ? undefined : { width: sidebarWidth }}>
@@ -1060,6 +1238,7 @@ function App() {
             rangeHi={rangeHi}
             onPick={onPickMessage}
             onOpenDemands={onDemandsToggle}
+            onLinkClick={openLinkModal}
             demandsCount={(demandsData && demandsData.demands || []).length}
             demandsOpen={demandsOpen}
           />
@@ -1330,7 +1509,7 @@ function App() {
   )
 }
 
-function ChatMessages({ data, pickRange = false, pickedIdx = [], rangeLo = -1, rangeHi = -1, onPick, onOpenDemands, demandsCount = 0, demandsOpen = false }) {
+function ChatMessages({ data, pickRange = false, pickedIdx = [], rangeLo = -1, rangeHi = -1, onPick, onOpenDemands, demandsCount = 0, demandsOpen = false, onLinkClick }) {
   const messagesRef = useRef(null)
   const stickBottomRef = useRef(true) // 是否停留在底部附近(剛載入時為 true)
   let lastDate = ''
@@ -1383,10 +1562,18 @@ function ChatMessages({ data, pickRange = false, pickedIdx = [], rangeLo = -1, r
         <span className="chat-account">{data.account}</span>
         <button
           className={'demands-btn' + (demandsOpen ? ' open' : '')}
+          disabled={demandsCount === 0}
           onClick={onOpenDemands}
-          title="此客人的 mgr 需求單(由 line_user_map 解析 LINE userId 比對)"
+          title={demandsCount === 0 ? '此客人目前沒有 mgr 需求單' : '此客人的 mgr 需求單(由 line_user_map 解析 LINE userId 比對)'}
         >
           {'需求單' + (demandsCount > 0 ? ' · ' + demandsCount : '')}
+        </button>
+        <button
+          className="link-btn"
+          onClick={onLinkClick}
+          title="用暱稱/關鍵字搜尋需求單, 手動連結到這個聊天的 LineUserId"
+        >
+          +
         </button>
       </header>
       <div className="messages" ref={messagesRef} onScroll={onMessagesScroll}>
