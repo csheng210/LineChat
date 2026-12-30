@@ -15,6 +15,9 @@ import json
 import os
 import re
 import sys
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import requests
@@ -218,5 +221,72 @@ def link_demand_to_chat(file_name: str, dmid: int, *, timeout: float = DEFAULT_T
     ok = bool(body.get("State"))
     if not ok and r.status_code != 200:
         raise HTTPException(status_code=502, detail=f"mgr HTTP {r.status_code}")
+    if ok:
+        invalidate_link_status(file_name)
     return {"ok": ok, "dmid": dmid, "composite": res["composite"],
             "detail": f"HTTP {r.status_code} {str(body)[:120]}"}
+
+
+# ---- Sidebar icons: per-page batch link status (userId / demand count) + 10-min cache ----
+
+_LINK_STATUS_CACHE = {}  # file -> (ts, status)
+_LINK_STATUS_TTL = 600.0
+_LINK_STATUS_LOCK = threading.Lock()
+
+
+def invalidate_link_status(file_name=None):
+    """Invalidate link status cache: given file invalidates that file; None invalidates all."""
+    with _LINK_STATUS_LOCK:
+        if file_name is None:
+            _LINK_STATUS_CACHE.clear()
+        else:
+            _LINK_STATUS_CACHE.pop(file_name, None)
+
+
+def _link_status_one(file_name, *, timeout):
+    """Single file link status: success -> {userId, composite, demandCount, dmids}; fail -> {error}."""
+    try:
+        d = demands_for_chat(file_name, timeout=timeout)
+        rows = d.get("demands") or []
+        return {"file": file_name,
+                "userId": d.get("userId") or "",
+                "composite": d.get("composite") or d.get("resolvedComposite") or "",
+                "demandCount": len(rows),
+                "dmids": [r.get("dmid") for r in rows
+                          if isinstance(r, dict) and r.get("dmid")]}
+    except HTTPException as exc:
+        return {"file": file_name, "error": str(exc.detail)}
+    except Exception as exc:  # noqa: BLE001
+        return {"file": file_name, "error": str(exc)}
+
+
+def link_status_for_chats(files, *, workers=8, timeout=12.0):
+    """Batch link status (sidebar icons): cache hits returned directly, misses computed in parallel.
+
+    Batch timeout is shorter than single lookup (DEFAULT_TIMEOUT) so one slow mgr call
+    does not hold up a whole page of badges.
+    """
+    uniq, seen = [], set()
+    for f in files or []:
+        f = str(f or "").strip()
+        if f and f not in seen:
+            seen.add(f)
+            uniq.append(f)
+    now = time.time()
+    by_file = {}
+    missing = []
+    with _LINK_STATUS_LOCK:
+        for f in uniq:
+            hit = _LINK_STATUS_CACHE.get(f)
+            if hit and now - hit[0] < _LINK_STATUS_TTL:
+                by_file[f] = hit[1]
+            else:
+                missing.append(f)
+    if missing:
+        with ThreadPoolExecutor(max_workers=max(1, min(workers, len(missing)))) as ex:
+            for r in ex.map(lambda f: _link_status_one(f, timeout=timeout), missing):
+                by_file[r["file"]] = r
+                if not r.get("error"):
+                    with _LINK_STATUS_LOCK:
+                        _LINK_STATUS_CACHE[r["file"]] = (time.time(), r)
+    return {"items": [by_file[f] for f in uniq if f in by_file]}

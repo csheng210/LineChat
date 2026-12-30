@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import './App.css'
-import { analyzeAndSuggest, analyzeChat, appendChatMessage, getAnalysis, getReplyMode, getChatDemands, getDemandBilling, searchDemands, previewDemand, linkDemand, sendChatMessage, setReplyMode, triggerSyncKafka, getSyncedLatest, suggestReply, getLatest } from './api.js'
+import { analyzeAndSuggest, analyzeChat, appendChatMessage, getAnalysis, getReplyMode, getChatDemands, getDemandBilling, searchDemands, previewDemand, linkDemand, getLinkStatus, sendChatMessage, setReplyMode, triggerSyncKafka, getSyncedLatest, suggestReply, getLatest } from './api.js'
 
 const MOBILE_MQ = '(max-width: 860px)' // <= 此寬度走行動版: 左右面板改為 overlay
 const isMobileViewport = () =>
@@ -140,6 +140,75 @@ function App() {
   const [billingError, setBillingError] = useState('')
   const billingReqRef = useRef(0)                          // 防舊回應覆蓋新請求
   const demandsCacheRef = useRef({}) // A: 聊天檔 -> 需求單清單快取 (session 內)
+  // ---- Sidebar link badges: per-page batch query (backend caches 10 min) ----
+  const [linkStatus, setLinkStatus] = useState({})           // file -> link status
+  const [linkStatusNonce, setLinkStatusNonce] = useState(0)  // bump to recompute
+  const linkStatusAskedRef = useRef(new Set())               // files already asked
+
+  function bumpLinkStatus(file) {
+    // file=null: invalidate all (after sync); otherwise invalidate that file (after link)
+    if (file == null) linkStatusAskedRef.current = new Set()
+    else linkStatusAskedRef.current.delete(file)
+    setLinkStatusNonce((n) => n + 1)
+  }
+
+  useEffect(() => {
+    if (!chats || chats.length === 0) return
+    const missing = []
+    for (const c of chats) {
+      if (c.id && !linkStatusAskedRef.current.has(c.id)) {
+        linkStatusAskedRef.current.add(c.id)
+        missing.push(c.id)
+      }
+    }
+    if (missing.length === 0) return
+    let alive = true
+    getLinkStatus(missing)
+      .then((r) => {
+        if (!alive || !r || !r.ok || !Array.isArray(r.items)) return
+        setLinkStatus((prev) => {
+          const next = { ...prev }
+          for (const it of r.items) if (it && it.file) next[it.file] = it
+          return next
+        })
+      })
+      .catch(() => {})
+    return () => { alive = false }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [chats, linkStatusNonce])
+
+  function renderLinkBadges(chat) {
+    const st = linkStatus[chat.id]
+    if (!st) {
+      const t = linkStatusAskedRef.current.has(chat.id) ? '計算中…' : ''
+      return [
+        <span key="u" className="lk-dot" title={t} />,
+        <span key="n" className="lk-dot" title={t} />,
+      ]
+    }
+    if (st.error) {
+      const t = '連結狀態計算失暫'
+      return [
+        <span key="u" className="lk-dot" title={t} />,
+        <span key="n" className="lk-dot" title={t} />,
+      ]
+    }
+    const uid = st.userId || ''
+    const n = st.demandCount || 0
+    const cntOn = !!uid && n > 0
+    const uidTitle = uid ? ('LINE 已連結: ' + (st.composite || uid))
+      : '無 LineUserId'
+    const cntTitle = !uid ? '無 LineUserId'
+      : (n > 0
+        ? ('已連結需求單 ' + n + '筆'
+          + (st.dmids && st.dmids.length ? (' (#' + st.dmids.join(', #') + ')') : ''))
+        : '尚無連結需求單')
+    return [
+      <span key="u" className={'lk-dot' + (uid ? ' on' : '')} title={uidTitle}>U</span>,
+      <span key="n" className={'lk-dot' + (cntOn ? ' on' : '')} title={cntTitle}>{cntOn ? n : '-'}</span>,
+    ]
+  }
+
   const demandsInflightRef = useRef({}) // 聊天檔 -> 進行中請求 (去重)
   // ---- 手動連結 modal (D) ----
   const [linkOpen, setLinkOpen] = useState(false)
@@ -499,6 +568,7 @@ function App() {
         setSyncStatusText(s.error || ('發送同步請求失敗 (HTTP ' + s.httpStatus + ')'))
         return
       }
+      bumpLinkStatus(null)  // sync triggered: recompute all badges
       setSyncStatusText('同步進行中（會開啟 Chrome，依未讀/貼圖辨識可能需數分鐘）…')
       // syncing 由上方輪詢收到 events-line-synced 後解除
     } catch (err) {
@@ -938,6 +1008,7 @@ function App() {
           setLinkMsg('已連結 #' + linkSel.dmid + ' -> ' + (r.composite || ''))
           if (selected) delete demandsCacheRef.current[selected]
           if (demandsOpen) loadDemands({ force: true })
+          bumpLinkStatus(selected)
         } else {
           setLinkMsg(r.detail || r.note || ('連結失敗 (HTTP ' + r.httpStatus + ')'))
         }
@@ -1193,6 +1264,9 @@ function App() {
                   className={'chat-item' + (selected === chat.id ? ' active' : '') + (chat.Unread ? ' unread' : '')}
                   onClick={() => selectChat(chat.id)}
                 >
+                  <span className="chat-links">
+                    {renderLinkBadges(chat)}
+                  </span>
                   <span className="chat-person">
                     {chat.person}
                     {chat.Unread && (

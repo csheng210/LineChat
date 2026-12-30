@@ -254,3 +254,14 @@ export async function linkDemand(chatFile, dmid) {
   const data = await res.json().catch(() => ({}))
   return { httpStatus: res.status, ok: res.ok, ...data }
 }
+
+// Sidebar badges: batch link status per chat file (backend caches 10 min)
+export async function getLinkStatus(files) {
+  const res = await fetch('/api/chats/link-status', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ files: files || [] }),
+  })
+  const data = await res.json().catch(() => ({}))
+  return { httpStatus: res.status, ok: res.ok, ...data }
+}

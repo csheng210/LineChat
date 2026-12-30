@@ -128,6 +128,18 @@ def chat_link_demand(file_name: str, payload: dict = Body(...)):
     return demand_link_lib.link_demand_to_chat(file_name, dmid)
 
 
+@app.post("/api/chats/link-status")
+def chats_link_status(payload: dict = Body(...)):
+    """Sidebar icons: batch link status per chat file (userId / demand count, 10-min cache)."""
+    files = payload.get("files") or []
+    if not isinstance(files, list):
+        raise HTTPException(status_code=400, detail="files must be a list")
+    files = [str(f).strip() for f in files if str(f or "").strip()][:200]
+    if not files:
+        return {"items": []}
+    return demand_link_lib.link_status_for_chats(files)
+
+
 @app.get("/api/media/{rel_path:path}")
 def get_media(rel_path: str):
     """提供 chat_media/ 下的圖片本機副本(僅限 MEDIA_DIR 內的檔案)。"""
@@ -200,7 +212,9 @@ def debug_reply_mode_set(req: ReplyModeRequest):
 @app.post("/api/sync/trigger")
 def sync_trigger(payload: dict = Body(default={})):
     """發布一則觸發同步的訊息到 Kafka topic events-line-sync(由 LineChatEventHandle 消費觸發)。"""
-    return kafka_lib.trigger_sync(payload)
+    res = kafka_lib.trigger_sync(payload)
+    demand_link_lib.invalidate_link_status()  # sync triggered: drop all link-status cache
+    return res
 
 
 @app.get("/api/sync/latest")
