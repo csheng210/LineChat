@@ -107,6 +107,13 @@ def demand_billing(dmid: int):
     return demand_link_lib.demand_billing(dmid)
 
 
+@app.post("/api/demands/{dmid}/send-billing")
+def demand_send_billing(dmid: int):
+    """Manual send: push billing report to the demand's LineUserId (gate + push)."""
+    from uPenghu_mgr.agents import pretrip_notify_agent as pna
+    return pna.send_billing_for_dmid(dmid)
+
+
 @app.get("/api/demands/search")
 def demands_search(q: str = Query("", description="關鍵字 (姓名/電話)")):
     """手動連結 (D): mgr listkeyword 關鍵字搜尋需求單。"""

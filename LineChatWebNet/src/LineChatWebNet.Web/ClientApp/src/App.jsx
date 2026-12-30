@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import './App.css'
-import { analyzeAndSuggest, analyzeChat, appendChatMessage, getAnalysis, getReplyMode, getChatDemands, getDemandBilling, searchDemands, previewDemand, linkDemand, getLinkStatus, sendChatMessage, setReplyMode, triggerSyncKafka, getSyncedLatest, suggestReply, getLatest } from './api.js'
+import { analyzeAndSuggest, analyzeChat, appendChatMessage, getAnalysis, getReplyMode, getChatDemands, getDemandBilling, sendDemandBilling, searchDemands, previewDemand, linkDemand, getLinkStatus, sendChatMessage, setReplyMode, triggerSyncKafka, getSyncedLatest, suggestReply, getLatest } from './api.js'
 
 const MOBILE_MQ = '(max-width: 860px)' // <= 此寬度走行動版: 左右面板改為 overlay
 const isMobileViewport = () =>
@@ -138,6 +138,8 @@ function App() {
   const [billingBusy, setBillingBusy] = useState(false)
   const [billingText, setBillingText] = useState('')
   const [billingError, setBillingError] = useState('')
+  const [billingSendBusy, setBillingSendBusy] = useState(false)  // send-billing button
+  const [billingSendMsg, setBillingSendMsg] = useState('')
   const billingReqRef = useRef(0)                          // 防舊回應覆蓋新請求
   const demandsCacheRef = useRef({}) // A: 聊天檔 -> 需求單清單快取 (session 內)
   // ---- Sidebar link badges: per-page batch query (backend caches 10 min) ----
@@ -887,6 +889,19 @@ function App() {
     setBillingBusy(false)
   }
 
+  function onSendBilling() {
+    if (!billingFor || billingSendBusy) return
+    setBillingSendBusy(true)
+    setBillingSendMsg('')
+    sendDemandBilling(billingFor.dmid)
+      .then((r) => {
+        if (r.ok) setBillingSendMsg('已傳送 -> ' + (r.lineuserid || ''))
+        else setBillingSendMsg(r.detail || ('傳送失暫 (HTTP ' + r.httpStatus + ')'))
+      })
+      .catch((e) => setBillingSendMsg(e.message))
+      .finally(() => setBillingSendBusy(false))
+  }
+
   function closeDrawer() { setDemandsOpen(false); resetBillingView() }
 
   function onDemandsToggle() {
@@ -1086,12 +1101,21 @@ function App() {
             <div className="drw-head">
               <button className="drw-back" onClick={resetBillingView} title="回清單">← 回</button>
               <strong className="drw-title">{'#' + billingFor.dmid + ' 消費明細'}</strong>
+              <button
+                className="drw-send"
+                onClick={onSendBilling}
+                disabled={billingBusy || !!billingError || billingSendBusy}
+                title="推送消費明細到此需求單的 LineUserId"
+              >
+                {billingSendBusy ? '傳送中…' : '傳送明細'}
+              </button>
               <a className="drw-icon" href={'http://mgr125.u-penghu.tw/demand/item/' + billingFor.dmid} target="_blank" rel="noreferrer" title="mgr125 開啟" aria-label="mgr125 開啟">↗</a>
               <button className="drw-close" onClick={closeDrawer} aria-label="關閉">×</button>
             </div>
             <div className="drw-body drw-detail">
               {billingBusy && <div className="drw-spin"><span /><p>載入中…</p></div>}
               {!billingBusy && billingError && <p className="demands-note err">{billingError}</p>}
+              {!billingBusy && billingSendMsg && <p className="demands-note">{billingSendMsg}</p>}
               {!billingBusy && !billingError && <pre className="billing-text">{billingText}</pre>}
             </div>
           </>

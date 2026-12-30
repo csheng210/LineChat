@@ -231,6 +231,15 @@ export async function getDemandBilling(dmid) {
   return { httpStatus: res.status, ok: res.ok, ...data }
 }
 
+// Manual send: push billing report to the demand's LineUserId (drawer button)
+export async function sendDemandBilling(dmid) {
+  const res = await fetch('/api/demands/' + encodeURIComponent(dmid) + '/send-billing', {
+    method: 'POST',
+  })
+  const data = await res.json().catch(() => ({}))
+  return { httpStatus: res.status, ok: res.ok, ...data }
+}
+
 // 手動連結 (D): 關鍵字搜尋需求單 / 預覽 / 寫入複合值
 export async function searchDemands(keyword) {
   const res = await fetch('/api/demands/search?q=' + encodeURIComponent(keyword || ''))

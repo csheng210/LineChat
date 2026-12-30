@@ -226,3 +226,33 @@ def main(argv=None):
 
 if __name__ == "__main__":
     sys.exit(main())
+
+
+def send_billing_for_dmid(dmid: int) -> dict:
+    """Manual send (drawer "send billing" button): billing report -> push to the demand's LineUserId.
+
+    Same pipeline as the pretrip notify: gate control + format_report (mode 1) + LINE push.
+    """
+    dmid = int(dmid)
+    billing = demand_billing_api.build_billing_summary(dmid)
+    if billing.get("error"):
+        return {"ok": False, "dmid": dmid, "detail": billing["error"]}
+    demand = demand_billing_api.fetch_demand(dmid, billing.get("contact", "")) or {}
+    comp = str(demand.get("LineUserId") or "").strip()
+    if not comp:
+        return {"ok": False, "dmid": dmid,
+                "detail": "需求單無 LineUserId (請先在聊天頁連結)"}
+    gate = load_gate()
+    if not gate["enabled"]:
+        return {"ok": False, "dmid": dmid, "lineuserid": comp,
+                "detail": "gate 停用 (enabled=false)"}
+    if not gate_allows(gate, comp):
+        return {"ok": False, "dmid": dmid, "lineuserid": comp,
+                "detail": "不在 gate 允許清單"}
+    uid = comp.split(":", 1)[1] if ":" in comp else comp
+    hotel = comp.split(":", 1)[0] if ":" in comp else ""
+    report = demand_billing_api.format_report(billing)
+    msg = compose_message(billing, report)
+    ok, detail = push_text(hotel, uid, msg)
+    return {"ok": ok, "dmid": dmid, "lineuserid": comp, "uid": uid,
+            "detail": detail, "message": msg}
