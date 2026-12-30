@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field
 from uPenghu_mgr.libs.envfile import load_env_file
 load_env_file()
 
-from lib import chat_lib, debug_reply_mode, kafka_lib, upenghu_lib
+from lib import chat_lib, debug_reply_mode, demand_link_lib, kafka_lib, upenghu_lib
 
 app = FastAPI(title="LineChatAPI")
 
@@ -93,6 +93,18 @@ def get_chat(file_name: str):
 @app.post("/api/chats/{file_name}/append")
 def append_message(file_name: str, payload: dict = Body(...)):
     return chat_lib.append_message(file_name, payload)
+
+
+@app.get("/api/chats/{file_name}/demands")
+def chat_demands(file_name: str):
+    """C2: 聊天檔 -> line_user_map 解析 userId -> mgr 需求單清單。"""
+    return demand_link_lib.demands_for_chat(file_name)
+
+
+@app.get("/api/demands/{dmid}/billing")
+def demand_billing(dmid: int):
+    """C2+: 需求單消費明細 (確定性報告, 與 productbk_agent fallback 同口徑)。"""
+    return demand_link_lib.demand_billing(dmid)
 
 
 @app.get("/api/media/{rel_path:path}")

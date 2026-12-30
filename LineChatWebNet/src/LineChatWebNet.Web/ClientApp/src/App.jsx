@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import './App.css'
-import { analyzeAndSuggest, analyzeChat, appendChatMessage, getAnalysis, getReplyMode, sendChatMessage, setReplyMode, triggerSyncKafka, getSyncedLatest, suggestReply, getLatest } from './api.js'
+import { analyzeAndSuggest, analyzeChat, appendChatMessage, getAnalysis, getReplyMode, getChatDemands, getDemandBilling, sendChatMessage, setReplyMode, triggerSyncKafka, getSyncedLatest, suggestReply, getLatest } from './api.js'
 
 const MOBILE_MQ = '(max-width: 860px)' // <= 此寬度走行動版: 左右面板改為 overlay
 const isMobileViewport = () =>
@@ -130,6 +130,17 @@ function App() {
   const [suggestResult, setSuggestResult] = useState(null) // 推算出的建議回覆
   const [suggestLoading, setSuggestLoading] = useState(false)
   const [suggestError, setSuggestError] = useState('')
+  const [demandsOpen, setDemandsOpen] = useState(false)    // 需求單抽屜 (C2/A)
+  const [demandsBusy, setDemandsBusy] = useState(false)
+  const [demandsData, setDemandsData] = useState(null)
+  const [demandsError, setDemandsError] = useState('')
+  const [billingFor, setBillingFor] = useState(null)       // A: 抽屜內正在看消費明細的需求單 (null=清單頁)
+  const [billingBusy, setBillingBusy] = useState(false)
+  const [billingText, setBillingText] = useState('')
+  const [billingError, setBillingError] = useState('')
+  const billingReqRef = useRef(0)                          // 防舊回應覆蓋新請求
+  const demandsCacheRef = useRef({}) // A: 聊天檔 -> 需求單清單快取 (session 內)
+  const demandsInflightRef = useRef({}) // 聊天檔 -> 進行中請求 (去重)
   const [pickRange, setPickRange] = useState(true) // 範圍點選模式
   const [picked, setPicked] = useState([]) // 依點選順序最多兩則: { index, date, time }
   const [syncing, setSyncing] = useState(false)
@@ -149,8 +160,10 @@ function App() {
   const firstSyncedRef = useRef(true) // 僅第一次 tick 視為「載入時已存在的同步」(只顯示不重載)
   const accountRef = useRef(account) // 供輪詢閉包讀取「目前」帳號過濾(避免捕獲初始值)
   const queryRef = useRef(query) // 供輪詢閉包讀取「目前」搜尋字(避免捕獲初始值)
+  const selectedRef = useRef(selected) // 供非同步回呼比對「目前」選取聊天(避免捕獲初始值)
   accountRef.current = account
   queryRef.current = query
+  selectedRef.current = selected
   const analysisOpenRef = useRef(analysisOpen) // 供 status bar 事件閉包讀取最新開合狀態
   analysisOpenRef.current = analysisOpen
 
@@ -747,6 +760,91 @@ function App() {
     return null
   })()
 
+  // ---- 需求單抽屜 (C2/A): 聊天檔 -> userId -> mgr 需求單 ----
+  function applyDemands(file, cache, silentErr) {
+    if (selectedRef.current !== file) return // 過期回應: 已切換聊天
+    const d = cache[file]
+    if (d && d.ok) {
+      setDemandsData(d)
+      setDemandsError('')
+    } else if (d && !silentErr) {
+      setDemandsData(null)
+      setDemandsError(d.detail || d.note || ('HTTP ' + d.httpStatus))
+    }
+  }
+
+  async function loadDemands(opts) {
+    const o = opts || {}
+    const file = selectedRef.current
+    if (!file) return
+    if (o.background && demandsCacheRef.current[file]) return // 背景預載: 已有快取就跳過
+    if (demandsInflightRef.current[file]) return // 已在進行中: 去重
+    demandsInflightRef.current[file] = true
+    setDemandsBusy(true)
+    if (!o.background) setDemandsError('')
+    try {
+      const d = await getChatDemands(file)
+      demandsCacheRef.current[file] = d
+      applyDemands(file, demandsCacheRef.current, o.background)
+    } catch (e) {
+      if (!o.background) setDemandsError(e.message)
+    } finally {
+      delete demandsInflightRef.current[file]
+      if (selectedRef.current === file) setDemandsBusy(false)
+    }
+  }
+
+  function resetBillingView() {
+    ++billingReqRef.current
+    setBillingFor(null)
+    setBillingText('')
+    setBillingError('')
+    setBillingBusy(false)
+  }
+
+  function closeDrawer() { setDemandsOpen(false); resetBillingView() }
+
+  function onDemandsToggle() {
+    const next = !demandsOpen
+    setDemandsOpen(next)
+    if (next) loadDemands({ force: !demandsCacheRef.current[selectedRef.current] })
+  }
+
+  // 切換聊天对象時: 重設抽屜明細狀態; 抽屜開著就重載, 沒快取則背景預載
+  useEffect(() => {
+    resetBillingView()
+    setDemandsData(null)
+    setDemandsError('')
+    if (!selected) return
+    if (demandsOpen) loadDemands({ force: true })
+    else if (!demandsCacheRef.current[selected]) loadDemands({ background: true })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selected])
+
+  // Esc 關閉抽屜
+  useEffect(() => {
+    if (!demandsOpen) return
+    const onKey = (e) => { if (e.key === 'Escape') closeDrawer() }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [demandsOpen])
+
+  // 點需求單列 -> 原位切換到消費明細 (確定性報告)
+  function openBilling(d) {
+    const reqId = ++billingReqRef.current
+    setBillingFor(d)
+    setBillingBusy(true)
+    setBillingText('')
+    setBillingError('')
+    getDemandBilling(d.dmid)
+      .then((r) => {
+        if (reqId !== billingReqRef.current) return
+        if (r.ok && r.text) setBillingText(r.text)
+        else setBillingError(r.detail || r.note || ('查詢失敗 (HTTP ' + r.httpStatus + ')'))
+      })
+      .catch((e) => { if (reqId === billingReqRef.current) setBillingError(e.message) })
+      .finally(() => { if (reqId === billingReqRef.current) setBillingBusy(false) })
+  }
   return (
     <div className="app-root">
       <header className="topbar">
@@ -768,7 +866,7 @@ function App() {
         >
           {syncing ? '同步中…' : '同步聊天紀錄'}
         </button>
-        <label
+                <label
           className={'ai-reply-switch' + (replyModeBusy ? ' busy' : '')}
           title={
             (replyMode && replyMode.userId)
@@ -807,6 +905,68 @@ function App() {
           <span className={'sync-status ' + syncTone}>{syncStatusText}</span>
         )}
       </header>
+      {demandsOpen && (
+      <>
+      <div className="drw-scrim" onClick={closeDrawer} />
+      <aside className="drw" role="dialog" aria-label="需求單抽屜">
+        {billingFor ? (
+          <>
+            <div className="drw-head">
+              <button className="drw-back" onClick={resetBillingView} title="回清單">← 回</button>
+              <strong className="drw-title">{'#' + billingFor.dmid + ' 消費明細'}</strong>
+              <a className="drw-icon" href={'http://mgr125.u-penghu.tw/demand/item/' + billingFor.dmid} target="_blank" rel="noreferrer" title="mgr125 開啟" aria-label="mgr125 開啟">↗</a>
+              <button className="drw-close" onClick={closeDrawer} aria-label="關閉">×</button>
+            </div>
+            <div className="drw-body drw-detail">
+              {billingBusy && <div className="drw-spin"><span /><p>載入中…</p></div>}
+              {!billingBusy && billingError && <p className="demands-note err">{billingError}</p>}
+              {!billingBusy && !billingError && <pre className="billing-text">{billingText}</pre>}
+            </div>
+          </>
+        ) : (
+          <>
+            <div className="drw-head">
+              <strong className="drw-title">需求單</strong>
+              {demandsData && demandsData.userId && (
+                <span className="demands-uid" title="LINE userId (民宿:userId)">{demandsData.composite || demandsData.userId}</span>
+              )}
+              <span className="drw-spacer" />
+              <button className="drw-icon" onClick={() => loadDemands({ force: true })} title="重新整理清單" aria-label="重新整理">↻</button>
+              <button className="drw-close" onClick={closeDrawer} aria-label="關閉">×</button>
+            </div>
+            <div className="drw-body">
+              {demandsError && <p className="demands-note err">{demandsError}</p>}
+              {!demandsError && demandsBusy && <p className="demands-note">載入中…</p>}
+              {demandsData && !demandsData.userId && (
+                <p className="demands-note">{demandsData.note || '解析不到 userId (line_user_map 尚無紀錄)'}</p>
+              )}
+              {demandsData && demandsData.userId && !(demandsData.demands || []).length && (
+                <p className="demands-note">此 userId 沒有符合的需求單</p>
+              )}
+              {(demandsData && demandsData.demands || []).map((d) => (
+                <div
+                  key={d.dmid}
+                  className="demands-row"
+                  role="button"
+                  tabIndex={0}
+                  title="看消費明細"
+                  onClick={() => openBilling(d)}
+                  onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openBilling(d) } }}
+                >
+                  <span className="demands-dmid">#{d.dmid}</span>
+                  <span className="demands-main">{d.contact} <span className="demands-co">{d.company}</span></span>
+                  <span className="demands-dates">{d.start}~{d.end}</span>
+                  <span className="demands-state">{d.state}</span>
+                  <span className="demands-pay">NT${(d.pay_total || 0).toLocaleString()}</span>
+                  <a className="demands-mgr" href={'http://mgr125.u-penghu.tw/demand/item/' + d.dmid} target="_blank" rel="noreferrer" title="mgr125 開啟" onClick={(e) => e.stopPropagation()}>↗</a>
+                </div>
+              ))}
+            </div>
+          </>
+        )}
+      </aside>
+      </>
+      )}
       <div className="app">
       {sidebarOpen && (
       <aside className="sidebar" style={isMobile ? undefined : { width: sidebarWidth }}>
@@ -899,6 +1059,9 @@ function App() {
             rangeLo={rangeLo}
             rangeHi={rangeHi}
             onPick={onPickMessage}
+            onOpenDemands={onDemandsToggle}
+            demandsCount={(demandsData && demandsData.demands || []).length}
+            demandsOpen={demandsOpen}
           />
         )}
         {detail && (
@@ -1167,7 +1330,7 @@ function App() {
   )
 }
 
-function ChatMessages({ data, pickRange = false, pickedIdx = [], rangeLo = -1, rangeHi = -1, onPick }) {
+function ChatMessages({ data, pickRange = false, pickedIdx = [], rangeLo = -1, rangeHi = -1, onPick, onOpenDemands, demandsCount = 0, demandsOpen = false }) {
   const messagesRef = useRef(null)
   const stickBottomRef = useRef(true) // 是否停留在底部附近(剛載入時為 true)
   let lastDate = ''
@@ -1218,6 +1381,13 @@ function ChatMessages({ data, pickRange = false, pickedIdx = [], rangeLo = -1, r
       <header className="chat-header">
         <strong>{data.person}</strong>
         <span className="chat-account">{data.account}</span>
+        <button
+          className={'demands-btn' + (demandsOpen ? ' open' : '')}
+          onClick={onOpenDemands}
+          title="此客人的 mgr 需求單(由 line_user_map 解析 LINE userId 比對)"
+        >
+          {'需求單' + (demandsCount > 0 ? ' · ' + demandsCount : '')}
+        </button>
       </header>
       <div className="messages" ref={messagesRef} onScroll={onMessagesScroll}>
         {data.messages.map((msg, i) => {

@@ -1,0 +1,143 @@
+# -*- coding: utf-8 -*-
+"""demand_link_lib.py -- 聊天紀錄 -> LINE userId -> mgr 需求單清單 (C2)。
+
+流程: chat_history 檔 -> line_user_map 解析 userId (互含比對, 精確顯示名優先)
+-> 民宿名變體組合「民宿:userId」複合值 -> mgr125 /demand/listlineuserid
+(精確比對) -> 需求單列。
+
+複合值前綴用 mgr 公司名 (藍海風晴/藍海天晴/飛樂米); line_user_map 的
+hotelname 可能是 LINE 官方帳號名 (澎湖民宿藍海天晴 / 飛樂米|澎湖民宿),
+所以逐變體嘗試 listlineuserid, 第一個有結果的即為命中。
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import sys
+from pathlib import Path
+
+import requests
+from fastapi import HTTPException
+
+from . import chat_lib
+from uPenghu_mgr.api_clients import demand_api, demand_billing_api
+
+MGR_BASE = os.environ.get("MGR_DEMAND_BASE", "http://mgr125.u-penghu.tw")
+LINE_USER_ID_URL = f"{MGR_BASE}/demand/listlineuserid"
+DEFAULT_TIMEOUT = 25.0
+
+
+def map_file() -> Path:
+    """line_user_map.json 路徑: 與 chat_history 同層 parent 的 line_user_map/。"""
+    env = os.environ.get("LINE_CHAT_LINE_USER_MAP_DIR")
+    base = Path(env) if env else chat_lib.CHAT_HISTORY_DIR.parent / "line_user_map"
+    return base / "line_user_map.json"
+
+
+def _load_map() -> dict:
+    p = map_file()
+    if not p.is_file():
+        return {}
+    try:
+        j = json.loads(p.read_text("utf-8"))
+    except Exception:
+        return {}
+    return j if isinstance(j, dict) else {}
+
+
+def _resolve_actions_suggest():
+    """延遲 import LineChatActions 的 chat_vllm_suggest (跨目錄 reuse resolve)。"""
+    actions_py = Path(__file__).resolve().parents[2] / "LineChatActions" / "src" / "py"
+    if str(actions_py) not in sys.path:
+        sys.path.insert(0, str(actions_py))
+    try:
+        import chat_vllm_suggest as cvs  # noqa: PLC0415
+        return cvs
+    except Exception:
+        return None
+
+
+def _hotel_variants(hotel: str) -> list[str]:
+    """民宿名變體: 原值 / |/_ 前段 / 去「澎湖民宿」。mgr cpname 在變體之列。"""
+    raw = [hotel, hotel.split("|")[0], hotel.split("_")[0],
+           hotel.replace("澎湖民宿", "").strip()]
+    out: list[str] = []
+    for cand in raw:  # 確定性順序: 原值最可能是入庫複合值, 先試
+        cand = (cand or "").strip()
+        if cand and cand not in out:
+            out.append(cand)
+    return out
+
+
+def _token() -> str:
+    return os.environ.get("MGR_TOKEN") or demand_api.DEFAULT_TOKEN
+
+
+def _fetch_demands(composite: str, *, timeout: float = DEFAULT_TIMEOUT) -> list[dict]:
+    """GET listlineuserid (精確比對) -> parse_keyword_results 列。"""
+    token = _token()
+    if not token:
+        raise HTTPException(status_code=502, detail="未提供 MGR_TOKEN")
+    try:
+        resp = requests.get(LINE_USER_ID_URL, params={"lineuserid": composite},
+                            headers=demand_api.build_headers(token),
+                            timeout=timeout, allow_redirects=True)
+    except requests.RequestException as exc:
+        raise HTTPException(status_code=502, detail=f"mgr 請求失敗: {exc}") from exc
+    if not demand_api._looks_logged_in(resp):
+        raise HTTPException(status_code=502,
+                            detail=f"mgr 導向登入頁 (token 過期?): {resp.url}")
+    if resp.status_code != 200:
+        raise HTTPException(status_code=502, detail=f"mgr HTTP {resp.status_code}")
+    return demand_api.parse_keyword_results(resp.text)
+
+
+def demands_for_chat(file_name: str, *, timeout: float = DEFAULT_TIMEOUT) -> dict:
+    """聊天檔 -> {userId, composite, demands:[...]}。
+
+    解析不到 userId 回 {userId:"", demands:[], note}; 有 userId 無符合單回空列。
+    """
+    path = chat_lib._chat_path(file_name)  # 404/400 由 chat_lib 擲
+    cvs = _resolve_actions_suggest()
+    uid = ""
+    if cvs is not None:
+        try:
+            uid = str(cvs.resolve_line_user_id(
+                path, chat_dir=str(chat_lib.CHAT_HISTORY_DIR),
+                map_file=map_file()) or "").strip()
+        except Exception:
+            uid = ""
+    if not uid:
+        return {"userId": "", "composite": "", "demands": [],
+                "note": "line_user_map 解析不到 userId (聊天檔名稱/(map)無符合entry)"}
+    entry = _load_map().get(uid) or {}
+    hotel = str(entry.get("hotelname") or "").strip()
+    tried: list[dict] = []
+    for h in _hotel_variants(hotel):
+        composite = f"{h}:{uid}"
+        rows = _fetch_demands(composite, timeout=timeout)
+        tried.append({"composite": composite, "count": len(rows)})
+        if rows:
+            return {"userId": uid, "hotel": h, "composite": composite,
+                    "demands": rows, "tried": tried}
+    return {"userId": uid, "composite": "", "demands": [], "tried": tried,
+            "note": f"userId 已解析但 listlineuserid 無符合單 (試過 {len(tried)} 個複合值)"}
+
+
+
+def demand_billing(dmid: int) -> dict:
+    """C2+: 需求單消費明細 (前端點需求單列 -> modal 顯示)。
+
+    確定性報告 (與 productbk_agent 的 fallback 同口徑): svc125 ProductBK + PayFlow
+    + Demand 基本資料 -> format_report 模式一純文字; 不走 LLM、不重算金額。
+    """
+    try:
+        data = demand_billing_api.build_billing_summary(dmid)
+        text = demand_billing_api.format_report(data)
+    except demand_billing_api.DemandBillingError as exc:
+        raise HTTPException(status_code=502, detail="svc125 查詢失敗: %s" % exc) from exc
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=502, detail="消費明細查詢失敗: %s" % exc) from exc
+    return {"dmid": dmid, "text": text,
+            "company": data.get("company") or "", "contact": data.get("contact") or ""}

@@ -201,6 +201,14 @@ export async function getReplyMode() {
   }
 }
 
+// 聊天紀錄 -> 相關 mgr 需求單 (C2): 後端由 line_user_map 解析 userId,
+// 再以「民宿:userId」複合值查 mgr /demand/listlineuserid。
+export async function getChatDemands(chatFile) {
+  const res = await fetch('/api/chats/' + encodeURIComponent(chatFile) + '/demands')
+  const data = await res.json().catch(() => ({}))
+  return { httpStatus: res.status, ok: res.ok, ...data }
+}
+
 export async function setReplyMode(sendOnlySpecialUser) {
   try {
     const res = await fetch('/api/debug/reply-mode', {
@@ -213,4 +221,12 @@ export async function setReplyMode(sendOnlySpecialUser) {
   } catch (err) {
     return { ok: false, error: err.message }
   }
+}
+
+
+// 需求單消費明細 (C2+): 後端由 svc125 ProductBK + PayFlow 組確定性報告。
+export async function getDemandBilling(dmid) {
+  const res = await fetch('/api/demands/' + encodeURIComponent(dmid) + '/billing')
+  const data = await res.json().catch(() => ({}))
+  return { httpStatus: res.status, ok: res.ok, ...data }
 }
