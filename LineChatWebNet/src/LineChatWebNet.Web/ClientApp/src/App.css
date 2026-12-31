@@ -1817,3 +1817,244 @@
   border-top: 1px solid #f0f0f0;
   padding-top: 8px;
 }
+
+/* ---- 聊天項目 ⋯ 與長按選單 ---- */
+.chat-item { touch-action: manipulation; }
+
+.chat-more {
+  display: none;
+  margin-left: 4px;
+  padding: 0 3px;
+  font-size: 14px;
+  line-height: 1;
+  color: #999;
+  cursor: pointer;
+  border-radius: 4px;
+  user-select: none;
+}
+.chat-item:hover .chat-more { display: inline; }
+@media (hover: none) {
+  .chat-more { display: inline; }
+}
+
+.ctxm-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1200;
+}
+
+.ctxm {
+  position: fixed;
+  z-index: 1201;
+  width: 250px;
+  background: #fff;
+  border: 1px solid #ddd;
+  border-radius: 10px;
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.18);
+  padding: 6px;
+}
+
+.ctxm-head {
+  font-size: 12px;
+  color: #888;
+  padding: 4px 8px;
+  border-bottom: 1px solid #f0f0f0;
+  margin-bottom: 4px;
+}
+
+.ctxm-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  text-align: left;
+  background: none;
+  border: none;
+  padding: 8px;
+  font-size: 13px;
+  border-radius: 6px;
+  cursor: pointer;
+  color: #333;
+}
+
+.ctxm-item:hover { background: #f2f7f4; }
+.ctxm-item.disabled { color: #aaa; cursor: default; }
+.ctxm-item.disabled:hover { background: none; }
+.ctxm-child { padding-left: 22px; }
+
+.ctxm-sub {
+  color: #999;
+  font-size: 11px;
+  margin-left: auto;
+  white-space: nowrap;
+}
+
+.ctxm-arrow { color: #999; font-size: 11px; }
+
+/* ---- 行前通知 編輯送出 modal ---- */
+.sbm-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.35);
+  z-index: 1300;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.sbm {
+  width: min(560px, 92vw);
+  max-height: 88vh;
+  overflow: auto;
+  background: #fff;
+  border-radius: 12px;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  box-sizing: border-box;
+}
+
+.sbm-head { display: flex; align-items: center; gap: 8px; }
+.sbm-sub { color: #888; font-size: 12px; }
+.sbm-spacer { flex: 1; }
+
+.sbm-close {
+  border: none;
+  background: none;
+  font-size: 20px;
+  line-height: 1;
+  color: #888;
+  cursor: pointer;
+  padding: 2px 6px;
+}
+
+.sbm-uid { font-size: 12px; color: #06a344; }
+.sbm-note { font-size: 13px; color: #666; margin: 0; }
+.sbm-note.err { color: #c0392b; }
+.sbm-note.ok { color: #06a344; }
+
+.sbm-text {
+  width: 100%;
+  box-sizing: border-box;
+  font-size: 13px;
+  line-height: 1.6;
+  padding: 8px;
+  border: 1px solid #d0d0d0;
+  border-radius: 8px;
+  resize: vertical;
+  font-family: inherit;
+}
+
+.sbm-foot { display: flex; justify-content: flex-end; gap: 8px; }
+
+.sbm-cancel {
+  padding: 6px 14px;
+  border: 1px solid #d0d0d0;
+  border-radius: 8px;
+  background: #fff;
+  cursor: pointer;
+  font-size: 13px;
+}
+
+.sbm-send {
+  padding: 6px 16px;
+  border: none;
+  border-radius: 8px;
+  background: #06c755;
+  color: #fff;
+  font-weight: 600;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.sbm-send:disabled { opacity: 0.5; cursor: default; }
+
+/* 行動版: 選單加寬加大字 */
+@media (max-width: 860px) {
+  .ctxm { width: 320px; max-width: calc(100vw - 24px); }
+  .ctxm-head { font-size: 14px; padding: 8px; }
+  .ctxm-item { font-size: 16px; padding: 12px 10px; }
+  .ctxm-child { padding-left: 30px; }
+  .ctxm-sub { font-size: 13px; }
+  .ctxm-arrow { font-size: 13px; }
+  .sbm { width: 96vw; }
+  .sbm-text { font-size: 15px; }
+  .sbm-head strong { font-size: 16px; }
+  .sbm-send, .sbm-cancel { font-size: 15px; padding: 10px 18px; }
+}
+
+/* ---- 設定頁 ---- */
+.set-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
+  gap: 16px;
+}
+
+.set-wide { grid-column: 1 / -1; }
+
+.set-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.set-label { font-size: 13px; color: #555; }
+
+.set-select {
+  padding: 5px 8px;
+  border: 1px solid #d0d0d0;
+  border-radius: 6px;
+  font-size: 13px;
+  background: #fff;
+}
+
+.set-allow {
+  width: 100%;
+  box-sizing: border-box;
+  font-size: 13px;
+  line-height: 1.6;
+  padding: 8px;
+  border: 1px solid #d0d0d0;
+  border-radius: 8px;
+  resize: vertical;
+  font-family: inherit;
+}
+
+.sched-err.ok { color: #06a344; }
+
+/* ---- 範圍選取 左右開關 UI ---- */
+.analysis-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  user-select: none;
+  white-space: nowrap;
+}
+
+.analysis-switch input {
+  position: absolute;
+  opacity: 0;
+  width: 0;
+  height: 0;
+}
+
+.analysis-switch input:checked + .sched-switch-track { background: #06c755; }
+.analysis-switch input:checked + .sched-switch-track .sched-switch-thumb { left: 18px; }
+.analysis-switch input:disabled + .sched-switch-track { opacity: 0.5; }
+
+.analysis-switch-label {
+  font-size: 13px;
+  font-weight: 600;
+  color: #333;
+}
+
+.analysis-switch-state {
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.analysis-switch-state.on { color: #06a344; }
+.analysis-switch-state.off { color: #999; }

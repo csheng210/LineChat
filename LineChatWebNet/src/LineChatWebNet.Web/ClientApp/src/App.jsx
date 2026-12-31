@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
 import './App.css'
-import { analyzeAndSuggest, analyzeChat, appendChatMessage, getAnalysis, getReplyMode, getChatDemands, getCheckinFilter, getDemandBilling, sendDemandBilling, searchDemands, previewDemand, linkDemand, getLinkStatus, sendChatMessage, setReplyMode, triggerSyncKafka, getSyncedLatest, suggestReply, getLatest } from './api.js'
+import { analyzeAndSuggest, analyzeChat, appendChatMessage, getAnalysis, getReplyMode, getChatDemands, getCheckinFilter, getDemandBilling, getSettings, sendDemandBilling, searchDemands, previewDemand, linkDemand, getLinkStatus, sendChatMessage, setReplyMode, triggerSyncKafka, getSyncedLatest, suggestReply, getLatest } from './api.js'
 import SchedulesPage from './SchedulesPage'
+import ChatItemMenu, { SendBillingModal } from './ChatItemMenu'
+import SettingsPage from './SettingsPage'
 
 const MOBILE_MQ = '(max-width: 860px)' // <= 此寬度走行動版: 左右面板改為 overlay
 const isMobileViewport = () =>
@@ -287,7 +289,7 @@ function App() {
   const [linkMsg, setLinkMsg] = useState('')
   const [linkConfirm, setLinkConfirm] = useState(false)
   const linkReqRef = useRef(0)
-  const [pickRange, setPickRange] = useState(true) // 範圍點選模式
+  const [pickRange, setPickRange] = useState(false) // 範圍點選模式 (預設關閉, 須手動開啟「範圍選取」)
   const [picked, setPicked] = useState([]) // 依點選順序最多兩則: { index, date, time }
   const [syncing, setSyncing] = useState(false)
   const [syncRange, setSyncRange] = useState(SYNC_RANGE_DEFAULT) // 同步範圍(天數/從上次同步)
@@ -299,7 +301,64 @@ function App() {
   const [replyMode, setReplyModeState] = useState(null) // AI 自動回覆開關狀態(讀自 /api/debug/reply-mode)
   const [replyModeBusy, setReplyModeBusy] = useState(false)
   const [replyModeError, setReplyModeError] = useState('')
-  const [page, setPage] = useState('chat') // 'chat' | 'schedules'
+  const [page, setPage] = useState('chat') // 'chat' | 'schedules' | 'settings'
+  // ---- 聊天項目 長按/右鍵/⋯ 選單 + 行前通知編輯送出 ----
+  const [ctxMenu, setCtxMenu] = useState(null)   // {chat, x, y}
+  const [sendFor, setSendFor] = useState(null)   // {dmid, person}
+  const longPressRef = useRef({ timer: 0, x: 0, y: 0, fired: false })
+  // 設定頁: 同步範圍預設值 (mount 時載入, 蓋過 SYNC_RANGE_DEFAULT)
+  useEffect(() => {
+    getSettings().then((r) => {
+      if (r && r.syncDefaultRange && SYNC_RANGE_OPTIONS.some((o) => o.value === r.syncDefaultRange)) {
+        setSyncRange(r.syncDefaultRange)
+      }
+    }).catch(() => {})
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  function openCtxMenu(chat, x, y) { setCtxMenu({ chat, x, y }) }
+  function closeCtxMenu() { setCtxMenu(null) }
+
+  function startLongPress(chat, e) {
+    const t = e.touches && e.touches[0]
+    if (!t) return
+    cancelLongPress()
+    const timer = window.setTimeout(() => {
+      longPressRef.current.fired = true
+      openCtxMenu(chat, t.clientX, t.clientY)
+    }, 500)
+    longPressRef.current = { timer, x: t.clientX, y: t.clientY, fired: false }
+  }
+  function moveLongPress(e) {
+    const st = longPressRef.current
+    if (!st.timer) return
+    const t = e.touches && e.touches[0]
+    if (t && (Math.abs(t.clientX - st.x) > 10 || Math.abs(t.clientY - st.y) > 10)) cancelLongPress()
+  }
+  function cancelLongPress() {
+    if (longPressRef.current.timer) window.clearTimeout(longPressRef.current.timer)
+    longPressRef.current.timer = 0
+  }
+
+  function menuSend(d) {
+    setSendFor({ dmid: d.dmid, person: d.contact || '' })
+    closeCtxMenu()
+  }
+  function menuOpenDemands(chat) {
+    closeCtxMenu()
+    if (selectedRef.current === chat.id) {
+      setDemandsOpen(true)
+      loadDemands({ force: true })
+    } else {
+      selectChat(chat.id)
+      setDemandsOpen(true)
+    }
+  }
+  function menuLink(chat) {
+    closeCtxMenu()
+    if (selectedRef.current !== chat.id) selectChat(chat.id)
+    openLinkModal()
+  }
 
   const scrollRef = useRef(null)
   const reqRef = useRef(0)
@@ -321,8 +380,6 @@ function App() {
       setIsMobile(e.matches)
       setSidebarOpen(!e.matches)
       setAnalysisOpen(!e.matches)
-      // 行動版以選取分析為主要操作, 進入即開啟範圍選取(未選對話時無副作用)
-      setPickRange(e.matches)
     }
     mq.addEventListener('change', onChange)
     return () => mq.removeEventListener('change', onChange)
@@ -356,7 +413,6 @@ function App() {
     const onToggleAnalysis = () => {
       const next = !analysisOpenRef.current
       setAnalysisOpen(next)
-      if (next && isMobile) setPickRange(true)
     }
     window.addEventListener('linechat-toggle-sidebar', onToggleSidebar)
     window.addEventListener('linechat-toggle-analysis', onToggleAnalysis)
@@ -474,7 +530,6 @@ function App() {
     setSendMsg(null)
     clearAnalysis()
     setPicked([])
-    setPickRange(true)
     // 清單對應的「分析＋推論」(chat_vllm_suggest 除錯檔): 有就回載到分析結果與建議回覆兩個 Tab。
     getAnalysis(selected)
       .then((r) => { if (alive) applySavedAnalysis(r) })
@@ -676,9 +731,8 @@ function App() {
   function selectChat(id) {
     setSelected(id)
     if (isMobile) {
-      // 行動版: 選完就收合左欄, 且聊天紀錄一開始處於可選取範圍狀態
+      // 行動版: 選完就收合左欄
       setSidebarOpen(false)
-      setPickRange(true)
     }
   }
 
@@ -1032,7 +1086,7 @@ function App() {
   function openLinkModal() {
     resetLinkState()
     setLinkOpen(true)
-    setLinkQuery((detail && detail.person) || '')
+    setLinkQuery((detail && detail.person) || ((chats.find((c) => c.id === selected) || {}).person) || '')
     if (selected && !demandsCacheRef.current[selected]) loadDemands({ background: true })
   }
 
@@ -1094,6 +1148,14 @@ function App() {
   }
 
   if (page === 'schedules') return <SchedulesPage onBack={() => setPage('chat')} />
+  if (page === 'settings') return (
+    <SettingsPage
+      onBack={() => setPage('chat')}
+      replyMode={replyMode}
+      replyModeBusy={replyModeBusy}
+      onReplyModeToggle={onReplyModeToggle}
+    />
+  )
 
   return (
     <div className="app-root">
@@ -1146,6 +1208,13 @@ function App() {
           title="工作排程設定 (LineChat + EPC/mgr 同步)"
         >
           ⚙ 排程
+        </button>
+        <button
+          className="sched-entry"
+          onClick={() => setPage('settings')}
+          title="聊天頁設定 (AI 回覆/同步/行前通知 gate)"
+        >
+          ⚙ 設定
         </button>
         {latest && (latest.date || latest.time) && (
           <span className="latest-info" title="chat_history 中最近有訊息的日期與時間">
@@ -1232,6 +1301,26 @@ function App() {
         )}
       </aside>
       </>
+      )}
+      {ctxMenu && (
+        <ChatItemMenu
+          chat={ctxMenu.chat}
+          person={ctxMenu.chat.person}
+          x={ctxMenu.x}
+          y={ctxMenu.y}
+          status={linkStatus[ctxMenu.chat.id]}
+          onClose={closeCtxMenu}
+          onSend={menuSend}
+          onOpenDemands={() => menuOpenDemands(ctxMenu.chat)}
+          onLink={() => menuLink(ctxMenu.chat)}
+        />
+      )}
+      {sendFor && (
+        <SendBillingModal
+          dmid={sendFor.dmid}
+          person={sendFor.person}
+          onClose={() => setSendFor(null)}
+        />
       )}
       {linkOpen && (
       <div className="lk-overlay" onClick={resetLinkState}>
@@ -1403,10 +1492,29 @@ function App() {
               <li key={chat.id}>
                 <button
                   className={'chat-item' + (selected === chat.id ? ' active' : '') + (chat.Unread ? ' unread' : '')}
-                  onClick={() => selectChat(chat.id)}
+                  onClick={() => {
+                    if (longPressRef.current.fired) { longPressRef.current.fired = false; return }
+                    selectChat(chat.id)
+                  }}
+                  onTouchStart={(e) => startLongPress(chat, e)}
+                  onTouchMove={moveLongPress}
+                  onTouchEnd={cancelLongPress}
+                  onTouchCancel={cancelLongPress}
+                  onContextMenu={(e) => { e.preventDefault(); openCtxMenu(chat, e.clientX, e.clientY) }}
                 >
                   <span className="chat-links">
                     {renderLinkBadges(chat)}
+                    <span
+                      className="chat-more"
+                      title="更多動作 (長按/右鍵)"
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        const r = e.currentTarget.getBoundingClientRect()
+                        openCtxMenu(chat, r.right, r.bottom)
+                      }}
+                    >
+                      ⋯
+                    </span>
                   </span>
                   <span className="chat-person">
                     {chat.person}
@@ -1470,17 +1578,10 @@ function App() {
               <textarea
                 className="composer-input"
                 value={draft}
-                placeholder={'輸入要傳送给 ' + detail.person + ' 的訊息（Enter 傳送，Shift+Enter 換行）'}
+                placeholder={'輸入要傳送给 ' + detail.person + ' 的訊息（Enter 換行，按「傳送」按鈕發送）'}
                 rows={2}
                 disabled={sending}
                 onChange={(e) => setDraft(e.target.value)}
-                onKeyDown={(e) => {
-                  // Enter 直接傳送; Shift+Enter 保留預設換行
-                  if (e.key === 'Enter' && !e.shiftKey) {
-                    e.preventDefault()
-                    handleSend()
-                  }
-                }}
               />
               <button
                 className="composer-send"
@@ -1674,14 +1775,25 @@ function App() {
             </div>
             <div className="analysis-footer">
               <div className="analysis-tools">
-                <button
-                  className={'analysis-toggle' + (pickRange ? ' on' : '')}
-                  onClick={togglePickRange}
-                  disabled={!detail}
-                  title="開啟後可在聊天紀錄點選兩則訊息，只分析這段區間"
+                <label
+                  className={'analysis-switch' + (pickRange ? ' on' : '')}
+                  title="開: 可在聊天紀錄點選兩則訊息，只分析這段區間。關: 點訊息無作用。"
                 >
-                  範圍選取
-                </button>
+                  <input
+                    type="checkbox"
+                    checked={!!pickRange}
+                    disabled={!detail}
+                    onChange={togglePickRange}
+                    aria-label="範圍選取"
+                  />
+                  <span className="sched-switch-track" aria-hidden="true">
+                    <span className="sched-switch-thumb" />
+                  </span>
+                  <span className="analysis-switch-label">範圍選取</span>
+                  <span className={'analysis-switch-state ' + (pickRange ? 'on' : 'off')}>
+                    {pickRange ? '開' : '關'}
+                  </span>
+                </label>
                 {hasPick && (
                   <button className="analysis-clear" onClick={() => setPicked([])}>
                     清除選取

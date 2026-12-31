@@ -231,11 +231,21 @@ export async function getDemandBilling(dmid) {
   return { httpStatus: res.status, ok: res.ok, ...data }
 }
 
-// Manual send: push billing report to the demand's LineUserId (drawer button)
-export async function sendDemandBilling(dmid) {
+// Manual send: push billing report to the demand's LineUserId (drawer / chat menu).
+// text 有帶 -> 推該文字 (編輯過); 空 -> 後端自動組稿。
+export async function sendDemandBilling(dmid, text) {
   const res = await fetch('/api/demands/' + encodeURIComponent(dmid) + '/send-billing', {
     method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ text: text || '' }),
   })
+  const data = await res.json().catch(() => ({}))
+  return { httpStatus: res.status, ok: res.ok, ...data }
+}
+
+// 組稿預覽 (不推): 明細訊息 + gate 狀態, 供編輯後再送
+export async function getBillingPreview(dmid) {
+  const res = await fetch('/api/demands/' + encodeURIComponent(dmid) + '/billing-preview')
   const data = await res.json().catch(() => ({}))
   return { httpStatus: res.status, ok: res.ok, ...data }
 }
@@ -304,6 +314,49 @@ export async function setScheduleTime(name, value) {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ value }),
+  })
+  const data = await res.json().catch(() => ({}))
+  return { httpStatus: res.status, ok: res.ok, ...data }
+}
+
+// ---- 設定頁: 聊天頁設定 (settings.json) + 行前通知 gate ----
+export async function getSettings() {
+  try {
+    const res = await fetch('/api/settings')
+    return res.ok ? await res.json() : null
+  } catch {
+    return null
+  }
+}
+
+export async function saveSettings(patch) {
+  const res = await fetch('/api/settings', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(patch || {}),
+  })
+  const data = await res.json().catch(() => ({}))
+  return { httpStatus: res.status, ok: res.ok, ...data }
+}
+
+export async function getPretripGate() {
+  try {
+    const res = await fetch('/api/pretrip/gate')
+    return res.ok ? await res.json() : null
+  } catch {
+    return null
+  }
+}
+
+export async function savePretripGate(g) {
+  const res = await fetch('/api/pretrip/gate', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      enabled: !!(g && g.enabled),
+      allow_all: !!(g && g.allow_all),
+      allow: (g && g.allow) || [],
+    }),
   })
   const data = await res.json().catch(() => ({}))
   return { httpStatus: res.status, ok: res.ok, ...data }

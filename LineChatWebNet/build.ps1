@@ -44,3 +44,10 @@ Write-Host 'Done.'
 Write-Host "  wwwroot: $wwwroot"
 Write-Host "  publish: $publishDir"
 
+# 4/4 publish\wwwroot 與 dist 同步 (清掉 publish 目錄殘留的舊 bundle, 避免快取舊 index.html 載到舊 JS)
+$pubWwwroot = Join-Path $publishDir 'wwwroot'
+if (Test-Path $pubWwwroot) {
+  Get-ChildItem -LiteralPath $pubWwwroot -Force | Where-Object { $_.Name -ne '.gitkeep' } | Remove-Item -Recurse -Force
+}
+Get-ChildItem -LiteralPath $wwwroot -Force | Copy-Item -Destination $pubWwwroot -Recurse -Force
+Write-Host '== 4/4 publish wwwroot synced =='

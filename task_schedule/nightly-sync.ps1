@@ -10,7 +10,14 @@ $ErrorActionPreference = 'Stop'
 $Root    = Split-Path -Parent $MyInvocation.MyCommand.Path
 $LogFile = Join-Path $Root 'nightly-sync.log'
 $ApiBase = 'http://127.0.0.1:8201'   # LineChatAPI
-$Days    = 2                          # 回看天數(與前端「2天」選項一致)
+# 回看天數: 讀 Line-Data/settings.json nightlyDays (1~30), 讀不到或超出範圍用預設 2
+$Days = 2
+$SettingsFile = Join-Path (Split-Path -Parent $Root) 'Line-Data\settings.json'
+try {
+  $sj = Get-Content -LiteralPath $SettingsFile -Raw -Encoding UTF8 | ConvertFrom-Json
+  $sd = [int]$sj.nightlyDays
+  if ($sd -ge 1 -and $sd -le 30) { $Days = $sd }
+} catch { }
 $ReadyWaitMin = 10    # LineChatAPI 没起來時, 等就緒的最長分鐘數
 $SyncPollMin  = 45    # 等同步完成的最長分鐘數(後端 30min 逾時 + 佇列/接單寬裕)
 

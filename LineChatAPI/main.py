@@ -117,11 +117,29 @@ def demand_billing(dmid: int):
     return demand_link_lib.demand_billing(dmid)
 
 
-@app.post("/api/demands/{dmid}/send-billing")
-def demand_send_billing(dmid: int):
-    """Manual send: push billing report to the demand's LineUserId (gate + push)."""
+@app.get("/api/demands/{dmid}/billing-preview")
+def demand_billing_preview(dmid: int):
+    """組稿預覽 (不推): 明細訊息 + gate 狀態, 供前端編輯後再送。"""
     from uPenghu_mgr.agents import pretrip_notify_agent as pna
-    return pna.send_billing_for_dmid(dmid)
+    try:
+        return pna.compose_billing(dmid)
+    except Exception as e:
+        raise HTTPException(500, str(e))
+
+
+@app.post("/api/demands/{dmid}/send-billing")
+def demand_send_billing(dmid: int, payload: dict = Body(default={})):
+    """Manual send: push billing report to the demand's LineUserId (gate + push).
+
+    payload.text 有帶 -> 推該文字 (使用者編輯過); 空 -> 自動組稿。
+    """
+    from uPenghu_mgr.agents import pretrip_notify_agent as pna
+    text = str((payload or {}).get("text") or "")
+    method = str((payload or {}).get("method") or "")
+    try:
+        return pna.push_billing(dmid, text, method)
+    except Exception as e:
+        raise HTTPException(500, str(e))
 
 
 @app.get("/api/demands/search")
@@ -263,6 +281,47 @@ def schedules_time(name: str, req: ScheduleTimeRequest):
         raise HTTPException(400, str(e))
     except Exception as e:
         raise HTTPException(500, str(e))
+
+
+
+# ---- 聊天頁設定 (settings.json) + 行前通知 gate ----
+class SettingsRequest(BaseModel):
+    nightlyDays: int = Field(None, description="夜間同步回看天數 1~30")
+    syncDefaultRange: str = Field(None, description="前端同步範圍預設 last/1/2/3/7/30/60")
+    pretripMethod: str = Field(None, description="行前通知傳送方式 web/push")
+
+
+class PretripGateRequest(BaseModel):
+    enabled: bool = Field(..., description="總開關")
+    allow_all: bool = Field(False, description="True=允许全部旅客")
+    allow: list = Field(default_factory=list, description="允許清單 (民宿:userId 或 userId)")
+
+
+@app.get("/api/settings")
+def settings_get():
+    from lib import settings_lib
+    return settings_lib.load_settings()
+
+
+@app.post("/api/settings")
+def settings_set(req: SettingsRequest):
+    from lib import settings_lib
+    try:
+        return settings_lib.save_settings(req.model_dump(exclude_none=True))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.get("/api/pretrip/gate")
+def pretrip_gate_get():
+    from uPenghu_mgr.agents import pretrip_notify_agent as pna
+    return pna.load_gate()
+
+
+@app.post("/api/pretrip/gate")
+def pretrip_gate_set(req: PretripGateRequest):
+    from uPenghu_mgr.agents import pretrip_notify_agent as pna
+    return pna.save_gate(req.enabled, req.allow_all, req.allow)
 
 
 @app.post("/api/sync/trigger")

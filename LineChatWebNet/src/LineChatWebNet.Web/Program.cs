@@ -78,6 +78,21 @@ if (userStore.Users.Count == 0)
 // ---- 安全監控: 所有請求記到 web-reqlog.log(路徑可用 appsettings ReqLog:File 覆寫) ----
 app.UseMiddleware<RequestLogMiddleware>(cfg["ReqLog:File"] ?? "web-reqlog.log");
 
+// index.html / HTML 不快取: 前端更新後避免客戶端載到舊 bundle
+app.Use(async (ctx, next) =>
+{
+    var p = ctx.Request.Path.Value ?? "";
+    if (p == "/" || p.EndsWith(".html", StringComparison.OrdinalIgnoreCase))
+    {
+        ctx.Response.OnStarting(() =>
+        {
+            ctx.Response.Headers["Cache-Control"] = "no-cache";
+            return System.Threading.Tasks.Task.CompletedTask;
+        });
+    }
+    await next();
+});
+
 app.UseStaticFiles();
 app.UseMiddleware<AuthGateMiddleware>();
 app.MapAuthEndpoints();
