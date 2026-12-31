@@ -85,6 +85,16 @@ def list_chats(
     return chat_lib.list_chats(account, q, limit, offset)
 
 
+@app.get("/api/chats/checkin")
+def chats_checkin(qDate: str = Query("", description="Check-in date YYYY-MM-DD (default: tomorrow)")):
+    """Sidebar check-in filter: startin demands of the date -> matched chat files + unmatched."""
+    from datetime import date as _d, timedelta
+    qd = (qDate or "").strip()
+    if not qd:
+        qd = (_d.today() + timedelta(days=1)).isoformat()
+    return demand_link_lib.checkin_for_date(qd)
+
+
 @app.get("/api/chats/{file_name}")
 def get_chat(file_name: str):
     return chat_lib.get_chat(file_name)

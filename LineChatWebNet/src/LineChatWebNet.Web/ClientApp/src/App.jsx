@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import './App.css'
-import { analyzeAndSuggest, analyzeChat, appendChatMessage, getAnalysis, getReplyMode, getChatDemands, getDemandBilling, sendDemandBilling, searchDemands, previewDemand, linkDemand, getLinkStatus, sendChatMessage, setReplyMode, triggerSyncKafka, getSyncedLatest, suggestReply, getLatest } from './api.js'
+import { analyzeAndSuggest, analyzeChat, appendChatMessage, getAnalysis, getReplyMode, getChatDemands, getCheckinFilter, getDemandBilling, sendDemandBilling, searchDemands, previewDemand, linkDemand, getLinkStatus, sendChatMessage, setReplyMode, triggerSyncKafka, getSyncedLatest, suggestReply, getLatest } from './api.js'
 
 const MOBILE_MQ = '(max-width: 860px)' // <= 此寬度走行動版: 左右面板改為 overlay
 const isMobileViewport = () =>
@@ -93,6 +93,17 @@ function categoriesFromSummary(md) {
   return nums.slice(0, 3).map((n, i) => ({ category: n + '. (依摘要归类)', score: 80 - i * 10 }))
 }
 
+function fmtLocalDate(d) {
+  const p = (n) => String(n).padStart(2, '0')
+  return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate())
+}
+
+function tomorrowStr() {
+  const d = new Date()
+  d.setDate(d.getDate() + 1)
+  return fmtLocalDate(d)
+}
+
 function App() {
   const [accounts, setAccounts] = useState([])
   const [account, setAccount] = useState('')
@@ -178,6 +189,54 @@ function App() {
     return () => { alive = false }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [chats, linkStatusNonce])
+
+  // ---- Sidebar check-in filter: startin demands of a date -> chat files ----
+  const [checkinDate, setCheckinDate] = useState('')
+  const [checkinData, setCheckinData] = useState(null)
+  const [checkinBusy, setCheckinBusy] = useState(false)
+  const [checkinError, setCheckinError] = useState('')
+
+  function toggleCheckin() {
+    if (checkinDate) { setCheckinDate(''); setCheckinData(null); setCheckinError('') }
+    else setCheckinDate(tomorrowStr())
+  }
+
+  useEffect(() => {
+    if (!checkinDate) { setCheckinData(null); setCheckinError(''); setCheckinBusy(false); return }
+    let alive = true
+    setCheckinBusy(true)
+    setCheckinError('')
+    getCheckinFilter(checkinDate)
+      .then((r) => {
+        if (!alive) return
+        if (r.ok) setCheckinData(r)
+        else { setCheckinData(null); setCheckinError(r.detail || ('HTTP ' + r.httpStatus)) }
+      })
+      .catch((e) => { if (alive) setCheckinError(e.message) })
+      .finally(() => { if (alive) setCheckinBusy(false) })
+    return () => { alive = false }
+  }, [checkinDate])
+
+  const checkinActive = !!checkinDate
+  const checkinByFile = {}
+  if (checkinData && checkinData.matched) {
+    for (const m of checkinData.matched) if (m.chatFile) checkinByFile[m.chatFile] = m
+  }
+  const visibleChats = (checkinActive && checkinData)
+    ? chats.filter((c) => checkinByFile[c.id]) : chats
+  const checkinRestCount = (checkinActive && checkinData)
+    ? (checkinData.matched || []).length - visibleChats.length : 0
+
+  function checkinSummaryText() {
+    if (checkinBusy) return '載入中…'
+    if (checkinError) return '載入失暫: ' + checkinError
+    if (!checkinData) return ''
+    const m = (checkinData.matched || []).length
+    const u = (checkinData.unmatched || []).length
+    return '入住 ' + checkinData.date + ': ' + m + ' 筆需求單 / '
+      + Object.keys(checkinByFile).length + ' 位旅客'
+      + (u ? ' ・未匹配 ' + u + ' 筆' : '')
+  }
 
   function renderLinkBadges(chat) {
     const st = linkStatus[chat.id]
@@ -1275,14 +1334,61 @@ function App() {
             onChange={(e) => setQueryInput(e.target.value)}
           />
         </div>
+        <div className="filter-bar checkin-bar">
+          <button
+            className={'ci-toggle' + (checkinActive ? ' on' : '')}
+            onClick={toggleCheckin}
+            title="篩選某日入住且有需求單的旅客"
+          >
+            入住
+          </button>
+          {checkinActive && (
+            <>
+              <input
+                className="ci-date"
+                type="date"
+                value={checkinDate}
+                onChange={(e) => setCheckinDate(e.target.value)}
+              />
+              <button
+                className="ci-clear"
+                onClick={toggleCheckin}
+                title="關閉入住篩選"
+                aria-label="關閉入住篩選"
+              >
+                ×
+              </button>
+            </>
+          )}
+        </div>
+        {checkinActive && (
+          <>
+            <div className="ci-summary">{checkinSummaryText()}</div>
+            {checkinData && (checkinData.unmatched || []).length > 0 && (
+              <div className="ci-unmatched">
+                <div className="ci-unmatched-head">
+                  未匹配 ({checkinData.unmatched.length})
+                </div>
+                {checkinData.unmatched.map((u) => (
+                  <div className="ci-unmatched-row" key={u.dmid} title={u.lineuserid || ''}>
+                    <span>#{u.dmid} {u.contact}・{u.company}</span>
+                    <span className="ci-unmatched-why">
+                      {u.error || (u.lineuserid ? '找不到聊天檔' : '無 LineUserId')}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </>
+        )}
         {error && <p className="error">{error}</p>}
         <div className="list-scroll" ref={scrollRef} onScroll={onListScroll}>
           {loadingFirst && <p className="hint">載入中…</p>}
-          {!loadingFirst && chats.length === 0 && (
+          {!loadingFirst && visibleChats.length === 0 && (
             <p className="hint">沒有符合的對話</p>
           )}
           <ul className="chat-list">
-            {chats.map((chat) => (
+            {visibleChats.map((chat) => (
               <li key={chat.id}>
                 <button
                   className={'chat-item' + (selected === chat.id ? ' active' : '') + (chat.Unread ? ' unread' : '')}
@@ -1298,12 +1404,17 @@ function App() {
                     )}
                   </span>
                   <span className="chat-meta">
-                    {chat.account}・{chat.startDate} ~ {chat.endDate}・{chat.totalMessages} 則
+                    {chat.account}・{chat.startDate} ~ {chat.endDate}・{chat.totalMessages} 則{checkinByFile[chat.id] ? '・入住 #' + checkinByFile[chat.id].dmid : ''}
                   </span>
                 </button>
               </li>
             ))}
           </ul>
+          {checkinActive && checkinData && checkinRestCount > 0 && (
+            <p className="hint ci-rest">
+              {checkinRestCount} 筆在更深頁，捲動載入
+            </p>
+          )}
           {!loadingFirst && chats.length > 0 && (
             <div className="list-footer">
               {loadingMore

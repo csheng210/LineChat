@@ -1636,3 +1636,26 @@
 .lk-apply:disabled { opacity: 0.45; cursor: default; }
 @media (max-width: 720px) { .lk-body { flex-direction: column; } .lk-list { border-right: none; border-bottom: 1px solid #eef3f0; max-height: 40vh; } }
 .lk-tip { padding: 4px 14px 8px; font-size: 11px; color: #8a97a0; }
+
+/* Sidebar check-in filter (sidebar date filter) */
+.checkin-bar { gap: 6px; }
+
+.ci-toggle { border: 1px solid #cfd8d3; background: #fff; color: #445; cursor: pointer; font-size: 12px; padding: 4px 10px; border-radius: 12px; }
+
+.ci-toggle.on { background: #067647; border-color: #067647; color: #fff; }
+
+.ci-date { border: 1px solid #cfd8d3; border-radius: 8px; padding: 3px 6px; font-size: 12px; color: #334; }
+
+.ci-clear { border: none; background: none; color: #778; cursor: pointer; font-size: 14px; padding: 2px 4px; }
+
+.ci-summary { padding: 6px 16px 2px; font-size: 12px; color: #445; }
+
+.ci-unmatched { margin: 6px 12px; border: 1px dashed #d8b4a0; border-radius: 8px; padding: 6px 8px; background: #fff8f4; }
+
+.ci-unmatched-head { font-size: 12px; color: #9a5b33; margin-bottom: 4px; }
+
+.ci-unmatched-row { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; color: #555; padding: 2px 0; }
+
+.ci-unmatched-why { color: #b0713c; white-space: nowrap; }
+
+.ci-rest { padding: 6px 16px; }

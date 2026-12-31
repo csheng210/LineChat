@@ -290,3 +290,118 @@ def link_status_for_chats(files, *, workers=8, timeout=12.0):
                     with _LINK_STATUS_LOCK:
                         _LINK_STATUS_CACHE[r["file"]] = (time.time(), r)
     return {"items": [by_file[f] for f in uniq if f in by_file]}
+
+
+
+LISTQUERY_URL = f"{MGR_BASE}/demand/listquery"
+
+
+def _fetch_startin_rows(qdate: str, *, timeout: float = DEFAULT_TIMEOUT) -> list[dict]:
+    """GET /demand/listquery?type=startin&qDate=YYYY/MM/DD -> demand rows."""
+    token = _token()
+    if not token:
+        raise HTTPException(status_code=502, detail="MGR_TOKEN not provided")
+    resp = requests.get(LISTQUERY_URL,
+                        params={"type": "startin", "qDate": qdate.replace("-", "/")},
+                        headers=demand_api.build_headers(token),
+                        timeout=timeout, allow_redirects=True)
+    if not demand_api._looks_logged_in(resp):
+        raise HTTPException(status_code=502,
+                            detail=f"mgr redirected to login page (token expired?): {resp.url}")
+    if resp.status_code != 200:
+        raise HTTPException(status_code=502, detail=f"listquery HTTP {resp.status_code}")
+    return demand_api.parse_keyword_results(resp.text)
+
+
+_CHAT_FILE_RE = re.compile(r"^(.+)-(\d{4}_\d{2}_\d{2})-(.+)$")
+
+
+def _resolve_chat_file(hotels: list[str], names: list[str]) -> str:
+    """Locate a chat file by mutual inclusion on hotel prefix / person name.
+
+    Chat file names are {LINE account}-{YYYY_MM_DD}-{display}.json; the map
+    hotelname may be the short form while the file prefix is the long form
+    (e.g. 藍海天晴 vs 澎湖民宿藍海天晴), so compare by inclusion instead of
+    exact match (same convention as resolve_line_user_id). Newest date wins.
+    """
+    chat_dir = Path(str(chat_lib.CHAT_HISTORY_DIR))
+    if not chat_dir.is_dir():
+        return ""
+
+    def _inc(a: str, b: str) -> bool:
+        return bool(a) and (a in b or b in a)
+
+    best, best_date = None, ""
+    for f in chat_dir.glob("*.json"):
+        m = _CHAT_FILE_RE.match(f.stem)
+        if not m:
+            continue
+        prefix, d, person = m.group(1), m.group(2), m.group(3)
+        if not any(_inc(prefix, h) for h in hotels or []):
+            continue
+        if not any(_inc(person, n) for n in names or []):
+            continue
+        if d > best_date:
+            best_date, best = d, f
+    return best.name if best else ""
+
+
+def checkin_for_date(qdate: str) -> dict:
+    """Guests checking in on qdate (mgr startin) matched to chat_history files.
+
+    Match chain per demand: LineUserId -> line_user_map (hotel/display/prev names)
+    -> resolve_chat_path_by_person; fallback: company-name + contact name only.
+    Returns {date, items, matched, unmatched}; matchType: userid / name / none.
+    """
+    rows = _fetch_startin_rows(qdate)
+    items: list[dict] = []
+    for row in rows:
+        dmid = int(row.get("dmid") or 0)
+        if not dmid:
+            continue
+        contact = str(row.get("contact") or "")
+        it = {"dmid": dmid, "contact": contact,
+              "company": str(row.get("company") or ""),
+              "tel": str(row.get("tel") or ""),
+              "start": str(row.get("start") or ""), "end": str(row.get("end") or ""),
+              "lineuserid": "", "uid": "", "hotel": "",
+              "chatFile": "", "matchType": "none", "error": ""}
+        try:
+            demand = demand_billing_api.fetch_demand(dmid, contact) or {}
+            comp = str(demand.get("LineUserId") or "").strip()
+            it["lineuserid"] = comp
+            it["start"] = str(demand.get("TravelStart") or it["start"])[:10]
+            it["end"] = str(demand.get("TravelEnd") or it["end"])[:10]
+            uid = comp.split(":", 1)[1] if ":" in comp else comp
+            it["uid"] = uid
+            entry = (_load_map().get(uid) or {}) if uid else {}
+            map_hotel = str(entry.get("hotelname") or "").strip()
+            it["hotel"] = map_hotel or it["company"]
+            names: list[str] = []
+            for n in [str(entry.get("display_name") or ""), contact] + \
+                     [str(x) for x in (entry.get("previous_names") or [])]:
+                n = n.strip()
+                if n and n not in names:
+                    names.append(n)
+            base_hotel = map_hotel or it["company"]
+            hotels: list[str] = []
+            for h in [map_hotel, it["company"]] + _hotel_variants(base_hotel):
+                h = str(h or "").strip()
+                if h and h not in hotels:
+                    hotels.append(h)
+            if uid:
+                f = _resolve_chat_file(hotels, names)
+                if f:
+                    it["chatFile"], it["matchType"] = f, "userid"
+            if not it["chatFile"]:
+                f = _resolve_chat_file(hotels, names)  # name-only fallback
+                if f:
+                    it["chatFile"], it["matchType"] = f, "name"
+        except HTTPException as exc:
+            it["error"] = str(exc.detail)[:120]
+        except Exception as exc:  # noqa: BLE001
+            it["error"] = str(exc)[:120]
+        items.append(it)
+    matched = [i for i in items if i["chatFile"]]
+    unmatched = [i for i in items if not i["chatFile"]]
+    return {"date": qdate, "items": items, "matched": matched, "unmatched": unmatched}

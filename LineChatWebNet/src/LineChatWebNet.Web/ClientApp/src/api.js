@@ -274,3 +274,10 @@ export async function getLinkStatus(files) {
   const data = await res.json().catch(() => ({}))
   return { httpStatus: res.status, ok: res.ok, ...data }
 }
+
+// Sidebar check-in filter: startin demands of a date -> matched chat files + unmatched
+export async function getCheckinFilter(qDate) {
+  const res = await fetch('/api/chats/checkin?qDate=' + encodeURIComponent(qDate || ''))
+  const data = await res.json().catch(() => ({}))
+  return { httpStatus: res.status, ok: res.ok, ...data }
+}
