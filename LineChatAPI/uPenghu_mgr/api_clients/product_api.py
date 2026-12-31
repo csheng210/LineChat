@@ -212,6 +212,8 @@ def fetch_demand_products(dmid: int, *, with_catalog: bool = False, with_prices:
     """功能一: 該需求單的住宿/接送/交通/行程商品 (ProductBK) 分組。
 
     with_prices: 每列補 PriceTable 型錄; with_catalog: 補網頁型錄 (fail-soft)。
+    每列另帶 bk_date/start_time/end_time (ProductBK 的 BKDate/ActionSTime/ActionETime),
+    並附 demand_info (需求單旅行日期/人數, fail-soft) 供計畫書錨定 Dn。
     """
     from . import demand_billing_api
     dmid = int(dmid)
@@ -220,10 +222,14 @@ def fetch_demand_products(dmid: int, *, with_catalog: bool = False, with_prices:
     pt_cache = {c: fetch_price_table_for_cpid(c, timeout=timeout) for c in sorted(BNB_CPIDS)}
     groups = {g: [] for g in GROUP_ORDER}
     groups["其他"] = []
+    bk_dates: list = []
     for r in rows:
         pt = int(r.get("PDTypeID") or 0)
         pdid = int(r.get("PDID") or 0)
         c = cat.get(pdid) or {}
+        bk_date = _date10(r.get("BKDate"))
+        if bk_date:
+            bk_dates.append(bk_date)
         item = {
             "pdid": pdid,
             "pdname": r.get("PDName") or c.get("PDName") or "",
@@ -238,6 +244,9 @@ def fetch_demand_products(dmid: int, *, with_catalog: bool = False, with_prices:
             "dep_pdname": c.get("DepPDName") or "",
             "ext_pdname": c.get("ExtPDName") or "",
             "desc": c.get("PDDesc") or "",
+            "bk_date": bk_date,
+            "start_time": _clock(r.get("ActionSTime")),
+            "end_time": _clock(r.get("ActionETime")),
         }
         if with_prices:
             m = pt_cache.get(item.get("cpid")) or {}
@@ -246,7 +255,51 @@ def fetch_demand_products(dmid: int, *, with_catalog: bool = False, with_prices:
         if with_catalog:
             item["web_catalog"] = fetch_web_catalog(pdid)
         groups[item["category"]].append(item)
-    return {"dmid": dmid, "count": len(rows), "groups": groups}
+    return {"dmid": dmid, "count": len(rows), "groups": groups,
+            "demand_info": _fetch_demand_info(dmid, rows, bk_dates, timeout=timeout)}
+
+
+def _date10(v) -> str:
+    """date-time 字串 -> 'YYYY-MM-DD'; 非合法日期回傳 ''."""
+    s = str(v or "")[:10]
+    return s if re.match(r"^\d{4}-\d{2}-\d{2}$", s) else ""
+
+
+def _clock(v) -> str:
+    """ActionSTime/ActionETime -> 'HH:MM'; 'YYYY-MM-DD HH:MM' 取時間部分."""
+    s = str(v or "").strip()
+    if not s:
+        return ""
+    if " " in s:
+        s = s.split(" ", 1)[1].strip()
+    m = re.match(r"^(\d{1,2}):(\d{2})", s)
+    return "{}:{:0>2}".format(int(m.group(1)), int(m.group(2))) if m else ""
+
+
+def _fetch_demand_info(dmid: int, rows: list, bk_dates: list, *,
+                       timeout: float = DEFAULT_TIMEOUT) -> dict:
+    """需求單基本資料 (旅行日期/人數): /api/Demand 查詢, 失敗 fail-soft.
+
+    travel_start/end 缺值時以明細 BKDate 範圍回退。
+    """
+    contact = str(rows[0].get("ContactName") or "") if rows else ""
+    info: dict = {"contact": contact}
+    try:
+        from . import demand_billing_api
+        d = demand_billing_api.fetch_demand(dmid, contact, timeout=timeout) or {}
+    except Exception:  # noqa: BLE001 - 基本資料失敗不擋商品清單
+        d = {}
+    info["travel_start"] = _date10(d.get("TravelStart"))
+    info["travel_end"] = _date10(d.get("TravelEnd"))
+    for k in ("Adult", "Child", "Baby", "StateName"):
+        v = d.get(k)
+        if v not in (None, ""):
+            info["state_name" if k == "StateName" else k.lower()] = v
+    if not info["travel_start"] and bk_dates:
+        info["travel_start"] = min(bk_dates)
+    if not info["travel_end"] and bk_dates:
+        info["travel_end"] = max(bk_dates)
+    return info
 
 
 def format_demand_report(result: dict) -> str:

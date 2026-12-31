@@ -32,6 +32,7 @@ import json
 import os
 import re
 import sys
+from datetime import date as _date
 from pathlib import Path
 from typing import TypedDict
 
@@ -342,10 +343,59 @@ def _seasons_one_line(cat: dict) -> str:
     return "; ".join(parts)
 
 
+def _day_index(bk_date: str, travel_start: str) -> int:
+    """BKDate -> Dn (D1=旅行日期首日); 算不出來回傳 0."""
+    try:
+        d0 = _date.fromisoformat(str(travel_start))
+        d1 = _date.fromisoformat(str(bk_date))
+    except (TypeError, ValueError):
+        return 0
+    n = (d1 - d0).days + 1
+    return n if n >= 1 else 0
+
+
+def _when_text(it: dict, travel_start: str) -> str:
+    """商品列的已訂日期+時間 -> '2027-06-05(D1) 15:00~17:00'; 無日期時間 -> ''."""
+    bk = str(it.get("bk_date") or "")
+    if not bk:
+        return ""
+    seg = bk
+    n = _day_index(bk, travel_start)
+    if n:
+        seg += "(D{})".format(n)
+    st = str(it.get("start_time") or "")
+    en = str(it.get("end_time") or "")
+    if st:
+        seg += " " + st
+        if en and en > st:
+            seg += "~" + en
+    return seg
+
+
 def _demand_block(demand: dict, limits: dict) -> str:
-    """需求單商品 -> 文字塊 (逐項: 名稱/價格/型錄價/進退房/說明)."""
+    """需求單商品 -> 文字塊 (逐項: 名稱/價格/型錄價/已訂日期時間/進退房/說明)."""
     dmax = int(limits.get("desc_max_chars", 100))
-    lines = ["== 需求單 #{} 已訂產品 ==".format(demand.get("dmid"))]
+    info = demand.get("demand_info") or {}
+    tstart = str(info.get("travel_start") or "")
+    tend = str(info.get("travel_end") or "")
+    head = "== 需求單 #{} 已訂產品 ==".format(demand.get("dmid"))
+    if tstart:
+        span = "{} ~ {}".format(tstart, tend) if (tend and tend != tstart) else tstart
+        head += " (旅行日期 {}, D1={})".format(span, tstart)
+    lines = [head]
+    ppl = []
+    for k, lab in (("adult", "成人"), ("child", "小孩"), ("baby", "嬰兒")):
+        try:
+            iv = int(info.get(k) or 0)
+        except (TypeError, ValueError):
+            iv = 0
+        if iv > 0:
+            ppl.append("{} {}".format(lab, iv))
+    if ppl:
+        lines.append("人數: {}".format(", ".join(ppl)))
+    if tstart:
+        lines.append("(逐日行程以旅行日期首日為 D1; 已訂商品標了日期(Dn)/時間的,"
+                     " 一定要排在對應的那一天與時間, 不可移到其他天。)")
     groups = demand.get("groups") or {}
     for g in _GROUP_ORDER + ["其他"]:
         items = groups.get(g) or []
@@ -363,6 +413,9 @@ def _demand_block(demand: dict, limits: dict) -> str:
             if it.get("confirm_count"):
                 head += " x{}".format(it["confirm_count"])
             lines.append("  " + head.strip())
+            when = _when_text(it, tstart)
+            if when:
+                lines.append("    已訂: " + when)
             wc = it.get("web_catalog") or {}
             if wc.get("ok"):
                 seg = _seasons_one_line(wc)

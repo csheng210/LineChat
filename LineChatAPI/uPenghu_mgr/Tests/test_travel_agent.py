@@ -227,6 +227,107 @@ class TestNodes(unittest.TestCase):
         self.assertIn("吉貝半日游", state["reply"])
 
 
+class TestDemandBlockDates(unittest.TestCase):
+    """計畫書/通知的日期錨定: 需求單旅行日期 + 商品 BKDate/時間必須進 prompt."""
+
+    def _demand(self):
+        return {
+            "dmid": 52726, "count": 4,
+            "demand_info": {"contact": "陳小鈞", "travel_start": "2027-06-05",
+                            "travel_end": "2027-06-08", "adult": 2, "child": 0, "baby": 0},
+            "groups": {
+                "住宿": [{"pdid": 52, "pdname": "海豚陽台二人房", "category": "住宿",
+                          "cpname": "藍海天晴", "price": 2880,
+                          "bk_date": "2027-06-05", "start_time": "14:00",
+                          "end_time": "11:00"}],
+                "接送": [],
+                "交通": [],
+                "行程": [{"pdid": 900, "pdname": "海洋牧場含半潛艇", "category": "行程",
+                          "cpname": "XX體驗", "price": 1200,
+                          "bk_date": "2027-06-05", "start_time": "15:00",
+                          "end_time": "17:30"},
+                         {"pdid": 901, "pdname": "BBQ吃到飽", "category": "行程",
+                          "cpname": "XX體驗", "price": 500,
+                          "bk_date": "2027-06-06", "start_time": "18:00",
+                          "end_time": "10:00"}],
+                "其他": [],
+            },
+        }
+
+    def test_day_index(self):
+        self.assertEqual(ta._day_index("2027-06-05", "2027-06-05"), 1)
+        self.assertEqual(ta._day_index("2027-06-08", "2027-06-05"), 4)
+        self.assertEqual(ta._day_index("2027-06-04", "2027-06-05"), 0)
+        self.assertEqual(ta._day_index("", "2027-06-05"), 0)
+        self.assertEqual(ta._day_index("bad", ""), 0)
+
+    def test_when_text(self):
+        self.assertEqual(ta._when_text({"bk_date": "2027-06-05", "start_time": "15:00",
+                                        "end_time": "17:30"}, "2027-06-05"),
+                         "2027-06-05(D1) 15:00~17:30")
+        # 結束時間早於開始 (資料異常) -> 只列開始時間
+        self.assertEqual(ta._when_text({"bk_date": "2027-06-06", "start_time": "18:00",
+                                        "end_time": "10:00"}, "2027-06-05"),
+                         "2027-06-06(D2) 18:00")
+        self.assertEqual(ta._when_text({"bk_date": "", "start_time": "15:00"}, "2027-06-05"), "")
+
+    def test_block_has_date_anchor_and_item_dates(self):
+        text = ta._demand_block(self._demand(), {"desc_max_chars": 100})
+        self.assertIn("旅行日期 2027-06-05 ~ 2027-06-08", text)
+        self.assertIn("D1=2027-06-05", text)
+        self.assertIn("成人 2", text)
+        self.assertIn("2027-06-05(D1) 15:00~17:30", text)  # 海洋牧場 Day1 下午三點
+        self.assertIn("2027-06-06(D2) 18:00", text)
+        self.assertIn("不可移到其他天", text)
+
+    def test_block_without_demand_info_still_renders(self):
+        d = self._demand()
+        d.pop("demand_info")
+        text = ta._demand_block(d, {"desc_max_chars": 100})
+        self.assertIn("海洋牧場含半潛艇", text)
+        self.assertNotIn("D1=", text)  # 無旅行日期 -> 不算 Dn
+
+
+class TestFetchDemandProductsDates(unittest.TestCase):
+    """fetch_demand_products 應帶出 bk_date/start_time/end_time 與 demand_info."""
+
+    def test_row_schedule_fields(self):
+        rows = [{"PDID": 900, "PDTypeID": 4, "PDName": "海洋牧場含半潛艇",
+                 "BKDate": "2027-06-05T00:00:00", "ActionSTime": "2027-06-05 15:00",
+                 "ActionETime": "2027-06-05 17:30", "ConfirmCount": 2,
+                 "ContactName": "陳小鈞"}]
+        demand = {"DMID": 52726, "TravelStart": "2027-06-05", "TravelEnd": "2027-06-08",
+                  "Adult": 2, "Child": 0, "Baby": 0, "ContactName": "陳小鈞"}
+        with mock.patch.object(product_api, "fetch_all_products", return_value=[]), \
+             mock.patch.object(product_api, "fetch_price_table_for_cpid", return_value={}), \
+             mock.patch("uPenghu_mgr.api_clients.demand_billing_api.fetch_productbk",
+                        return_value=rows), \
+             mock.patch("uPenghu_mgr.api_clients.demand_billing_api.fetch_demand",
+                        return_value=demand):
+            res = product_api.fetch_demand_products(52726)
+        item = res["groups"]["行程"][0]
+        self.assertEqual(item["bk_date"], "2027-06-05")
+        self.assertEqual(item["start_time"], "15:00")
+        self.assertEqual(item["end_time"], "17:30")
+        info = res["demand_info"]
+        self.assertEqual(info["travel_start"], "2027-06-05")
+        self.assertEqual(info["travel_end"], "2027-06-08")
+        self.assertEqual(info["adult"], 2)
+
+    def test_demand_info_falls_back_to_bkdates(self):
+        rows = [{"PDID": 900, "PDTypeID": 4, "PDName": "X",
+                 "BKDate": "2027-06-06T00:00:00", "ContactName": "陳"}]
+        with mock.patch.object(product_api, "fetch_all_products", return_value=[]), \
+             mock.patch.object(product_api, "fetch_price_table_for_cpid", return_value={}), \
+             mock.patch("uPenghu_mgr.api_clients.demand_billing_api.fetch_productbk",
+                        return_value=rows), \
+             mock.patch("uPenghu_mgr.api_clients.demand_billing_api.fetch_demand",
+                        side_effect=RuntimeError("down")):
+            res = product_api.fetch_demand_products(1)
+        self.assertEqual(res["demand_info"]["travel_start"], "2027-06-06")
+        self.assertEqual(res["demand_info"]["travel_end"], "2027-06-06")
+
+
 class TestRunDetail(unittest.TestCase):
     def test_run_detail_manual(self):
         with mock.patch.object(ta, "build_llm", side_effect=RuntimeError("down")):
