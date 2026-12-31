@@ -241,19 +241,28 @@ function App() {
       + (u ? ' ・未匹配 ' + u + ' 筆' : '')
   }
 
+  // 人物圖示 (lucide user 同樣路徑): 側欄 LineUserId 巒狀
+  const LkUserIcon = (
+    <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor"
+      strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2" />
+      <circle cx="12" cy="7" r="4" />
+    </svg>
+  )
+
   function renderLinkBadges(chat) {
     const st = linkStatus[chat.id]
     if (!st) {
       const t = linkStatusAskedRef.current.has(chat.id) ? '計算中…' : ''
       return [
-        <span key="u" className="lk-dot" title={t} />,
+        <span key="u" className="lk-dot lk-user" title={t}>{LkUserIcon}</span>,
         <span key="n" className="lk-dot" title={t} />,
       ]
     }
     if (st.error) {
       const t = '連結狀態計算失暫'
       return [
-        <span key="u" className="lk-dot" title={t} />,
+        <span key="u" className="lk-dot lk-user" title={t}>{LkUserIcon}</span>,
         <span key="n" className="lk-dot" title={t} />,
       ]
     }
@@ -268,7 +277,7 @@ function App() {
           + (st.dmids && st.dmids.length ? (' (#' + st.dmids.join(', #') + ')') : ''))
         : '尚無連結需求單')
     return [
-      <span key="u" className={'lk-dot' + (uid ? ' on' : '')} title={uidTitle}>U</span>,
+      <span key="u" className={'lk-dot lk-user' + (uid ? ' on' : '')} title={uidTitle}>{LkUserIcon}</span>,
       <span key="n" className={'lk-dot' + (cntOn ? ' on' : '')} title={cntTitle}>{cntOn ? n : '-'}</span>,
     ]
   }
