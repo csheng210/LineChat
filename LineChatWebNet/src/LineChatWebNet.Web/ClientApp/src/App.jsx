@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import './App.css'
 import { analyzeAndSuggest, analyzeChat, appendChatMessage, getAnalysis, getReplyMode, getChatDemands, getCheckinFilter, getDemandBilling, sendDemandBilling, searchDemands, previewDemand, linkDemand, getLinkStatus, sendChatMessage, setReplyMode, triggerSyncKafka, getSyncedLatest, suggestReply, getLatest } from './api.js'
+import SchedulesPage from './SchedulesPage'
 
 const MOBILE_MQ = '(max-width: 860px)' // <= 此寬度走行動版: 左右面板改為 overlay
 const isMobileViewport = () =>
@@ -298,6 +299,7 @@ function App() {
   const [replyMode, setReplyModeState] = useState(null) // AI 自動回覆開關狀態(讀自 /api/debug/reply-mode)
   const [replyModeBusy, setReplyModeBusy] = useState(false)
   const [replyModeError, setReplyModeError] = useState('')
+  const [page, setPage] = useState('chat') // 'chat' | 'schedules'
 
   const scrollRef = useRef(null)
   const reqRef = useRef(0)
@@ -1091,6 +1093,8 @@ function App() {
       .finally(() => setLinkApplyBusy(false))
   }
 
+  if (page === 'schedules') return <SchedulesPage onBack={() => setPage('chat')} />
+
   return (
     <div className="app-root">
       <header className="topbar">
@@ -1136,6 +1140,13 @@ function App() {
           </span>
           {replyModeError && <span className="ai-reply-error">{replyModeError}</span>}
         </label>
+        <button
+          className="sched-entry"
+          onClick={() => setPage('schedules')}
+          title="工作排程設定 (LineChat + EPC/mgr 同步)"
+        >
+          ⚙ 排程
+        </button>
         {latest && (latest.date || latest.time) && (
           <span className="latest-info" title="chat_history 中最近有訊息的日期與時間">
             最近：{latest.date}

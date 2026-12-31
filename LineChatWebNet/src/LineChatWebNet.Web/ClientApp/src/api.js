@@ -281,3 +281,30 @@ export async function getCheckinFilter(qDate) {
   const data = await res.json().catch(() => ({}))
   return { httpStatus: res.status, ok: res.ok, ...data }
 }
+
+// ---- 工作排程設定頁 (Windows Task Scheduler 四支任務) ----
+export async function getSchedules() {
+  const res = await fetch('/api/schedules')
+  const data = await res.json().catch(() => ({}))
+  return { httpStatus: res.status, ok: res.ok, ...data }
+}
+
+export async function toggleSchedule(name, enabled) {
+  const res = await fetch('/api/schedules/' + encodeURIComponent(name) + '/toggle', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ enabled }),
+  })
+  const data = await res.json().catch(() => ({}))
+  return { httpStatus: res.status, ok: res.ok, ...data }
+}
+
+export async function setScheduleTime(name, value) {
+  const res = await fetch('/api/schedules/' + encodeURIComponent(name) + '/time', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ value }),
+  })
+  const data = await res.json().catch(() => ({}))
+  return { httpStatus: res.status, ok: res.ok, ...data }
+}

@@ -1659,3 +1659,161 @@
 .ci-unmatched-why { color: #b0713c; white-space: nowrap; }
 
 .ci-rest { padding: 6px 16px; }
+
+/* ---- 工作排程設定頁 ---- */
+.sched-entry {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: 10px;
+  padding: 5px 12px;
+  border: 1px solid #d0d0d0;
+  border-radius: 8px;
+  background: #fff;
+  color: #333;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.sched-entry:hover { border-color: #06c755; color: #06a344; }
+
+.sched-page {
+  min-height: 100vh;
+  background: #f4f5f7;
+  padding: 20px 24px 48px;
+  box-sizing: border-box;
+}
+.sched-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 18px;
+}
+.sched-back {
+  padding: 5px 12px;
+  border: 1px solid #d0d0d0;
+  border-radius: 8px;
+  background: #fff;
+  cursor: pointer;
+  font-size: 13px;
+}
+.sched-back:hover { border-color: #999; }
+.sched-title { font-size: 18px; font-weight: 700; color: #222; }
+.sched-spacer { flex: 1; }
+.sched-refresh {
+  padding: 5px 12px;
+  border: 1px solid #d0d0d0;
+  border-radius: 8px;
+  background: #fff;
+  cursor: pointer;
+  font-size: 13px;
+}
+.sched-refresh:hover { border-color: #999; }
+
+.sched-note { color: #777; font-size: 14px; }
+.sched-err { color: #c0392b; font-size: 14px; margin: 6px 0; }
+.sched-err.small { font-size: 12px; margin-top: 8px; }
+
+.sched-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
+  gap: 16px;
+}
+.sched-card {
+  background: #fff;
+  border: 1px solid #e3e3e3;
+  border-radius: 10px;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.sched-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.sched-name { font-size: 15px; font-weight: 700; color: #222; }
+.sched-state {
+  font-size: 12px;
+  font-weight: 700;
+  padding: 2px 10px;
+  border-radius: 10px;
+}
+.sched-state.on { background: #e5f7ec; color: #06a344; }
+.sched-state.off { background: #eee; color: #888; }
+.sched-desc { font-size: 13px; color: #666; margin: 0; line-height: 1.5; }
+
+.sched-ctrl {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.sched-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  user-select: none;
+}
+.sched-switch input { position: absolute; opacity: 0; width: 0; height: 0; }
+.sched-switch-track {
+  flex: none;
+  width: 36px;
+  height: 20px;
+  border-radius: 10px;
+  background: #c9c9c9;
+  position: relative;
+  transition: background 0.15s;
+}
+.sched-switch-thumb {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
+  transition: left 0.15s;
+}
+.sched-switch input:checked + .sched-switch-track { background: #06c755; }
+.sched-switch input:checked + .sched-switch-track .sched-switch-thumb { left: 18px; }
+.sched-switch input:disabled + .sched-switch-track { opacity: 0.5; }
+.sched-switch.busy { cursor: default; }
+.sched-switch-label { font-size: 12px; color: #555; }
+
+.sched-time { display: inline-flex; align-items: center; gap: 6px; }
+.sched-interval { display: inline-flex; align-items: center; gap: 4px; font-size: 13px; color: #555; }
+.sched-time-input {
+  padding: 4px 8px;
+  border: 1px solid #d0d0d0;
+  border-radius: 6px;
+  font-size: 13px;
+}
+.sched-time-input.num { width: 64px; }
+.sched-time-save {
+  padding: 4px 12px;
+  border: 1px solid #06c755;
+  border-radius: 6px;
+  background: #06c755;
+  color: #fff;
+  font-size: 13px;
+  cursor: pointer;
+}
+.sched-time-save:disabled { opacity: 0.5; cursor: default; }
+
+.sched-meta {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: #888;
+  border-top: 1px solid #f0f0f0;
+  padding-top: 8px;
+}

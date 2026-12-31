@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field
 from uPenghu_mgr.libs.envfile import load_env_file
 load_env_file()
 
-from lib import chat_lib, debug_reply_mode, demand_link_lib, kafka_lib, upenghu_lib
+from lib import chat_lib, debug_reply_mode, demand_link_lib, kafka_lib, schedule_lib, upenghu_lib
 
 app = FastAPI(title="LineChatAPI")
 
@@ -226,6 +226,45 @@ def debug_reply_mode_set(req: ReplyModeRequest):
 
 
 # ---- 同步(經 Kafka): 觸發 events-line-sync / 讀取最後同步時間 ----
+
+# ---- 工作排程 (Windows Task Scheduler: LineChat + EPC/mgr 同步四支任務) ----
+class ScheduleToggleRequest(BaseModel):
+    enabled: bool = Field(..., description="True=啟用排程; False=停用排程")
+
+
+class ScheduleTimeRequest(BaseModel):
+    value: str = Field(..., description="每日任務 HH:mm; EPCBookingWatcher 為間隔分鐘 (5~240)")
+
+
+@app.get("/api/schedules")
+def schedules_list():
+    try:
+        items = schedule_lib.list_schedules()
+    except Exception as e:
+        raise HTTPException(500, str(e))
+    return {"schedules": items}
+
+
+@app.post("/api/schedules/{name}/toggle")
+def schedules_toggle(name: str, req: ScheduleToggleRequest):
+    try:
+        return schedule_lib.toggle_schedule(name, req.enabled)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    except Exception as e:
+        raise HTTPException(500, str(e))
+
+
+@app.post("/api/schedules/{name}/time")
+def schedules_time(name: str, req: ScheduleTimeRequest):
+    try:
+        return schedule_lib.set_schedule_time(name, req.value)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    except Exception as e:
+        raise HTTPException(500, str(e))
+
+
 @app.post("/api/sync/trigger")
 def sync_trigger(payload: dict = Body(default={})):
     """發布一則觸發同步的訊息到 Kafka topic events-line-sync(由 LineChatEventHandle 消費觸發)。"""
