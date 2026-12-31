@@ -428,7 +428,7 @@ class TestDebugDirectReply(unittest.TestCase):
              mock.patch.object(config, "ALERT_EMAIL_RECIPIENT", ""), \
              mock.patch.object(h, "_reply_via_token", return_value=True) as rt:
             h._process([dict(SUG, user_id="U-special")])
-        rt.assert_called_once_with("rt-wang", SUG["reply"], "藍海天晴")
+        rt.assert_called_once_with("rt-wang", SUG["reply"], "藍海天晴", sug=mock.ANY)
         self.assertEqual(len(sent), 3)
         self.assertIn("王小明", sent[0])
         self.assertIn("已用 reply token 直接回覆客人", sent[2])
@@ -640,7 +640,8 @@ class TestFlexDirectReply(unittest.TestCase):
              mock.patch.object(h, "_reply_via_token", return_value=True) as rt:
             direct = h._try_direct_reply(dict(SUG, user_id="U-special", flex=self.FLEX))
         self.assertTrue(direct)
-        rt.assert_called_once_with("rt-wang", SUG["reply"], "藍海天晴", flex=self.FLEX)
+        rt.assert_called_once_with("rt-wang", SUG["reply"], "藍海天晴",
+                                   flex=self.FLEX, sug=mock.ANY)
 
     def test_try_direct_reply_without_flex_keeps_positional_args(self):
         h = self._handler()
@@ -649,7 +650,7 @@ class TestFlexDirectReply(unittest.TestCase):
              mock.patch.object(h, "_reply_via_token", return_value=True) as rt:
             direct = h._try_direct_reply(dict(SUG, user_id="U-special"))
         self.assertTrue(direct)
-        rt.assert_called_once_with("rt-wang", SUG["reply"], "藍海天晴")
+        rt.assert_called_once_with("rt-wang", SUG["reply"], "藍海天晴", sug=mock.ANY)
 
 
 class TestPushFallback(unittest.TestCase):
@@ -799,3 +800,118 @@ class TestBookingSuccessDepositReply(unittest.TestCase):
         ok, payloads = self._run(sug)
         self.assertTrue(ok)
         self.assertEqual(len(payloads[0]["messages"]), 1)
+
+
+class AiReplyRecordTests(unittest.TestCase):
+    """回覆成功後把實際送出的訊息附加進聊天紀錄(fail-soft, 不影響回覆)。"""
+
+    def _handler(self):
+        return SuggestionReplyHandler(producer=mock.Mock(),
+                                      topics="events-line-reply-suggest")
+
+    def test_reply_via_token_records_sent_text(self):
+        h = self._handler()
+        with mock.patch.object(h, "_post_reply", return_value=True), \
+             mock.patch("handlers.suggestion_reply_handler.reply_record") as rr, \
+             mock.patch.object(config, "AI_REPLY_RECORD", True):
+            ok = h._reply_via_token("rt-1", "回覆文字", "藍海天晴", sug=dict(SUG))
+        self.assertTrue(ok)
+        rr.record_suggestion_reply.assert_called_once()
+        args = rr.record_suggestion_reply.call_args[0]
+        self.assertEqual(args[1], [{"type": "text", "text": "回覆文字"}])
+        self.assertEqual(args[0]["name"], "王小明")
+
+    def test_flex_success_records_flex_message(self):
+        h = self._handler()
+        flex = {"altText": "卡片", "contents": {"body": {"contents": [
+            {"type": "text", "text": "卡"}]}}}
+        with mock.patch.object(h, "_post_reply", return_value=True), \
+             mock.patch("handlers.suggestion_reply_handler.reply_record") as rr, \
+             mock.patch.object(config, "SUGGEST_FLEX_CARD", True), \
+             mock.patch.object(config, "AI_REPLY_RECORD", True):
+            ok = h._reply_via_token("rt-1", "純文字", "藍海天晴",
+                                    flex=flex, sug=dict(SUG))
+        self.assertTrue(ok)
+        sent = rr.record_suggestion_reply.call_args[0][1]
+        self.assertEqual(sent, [{"type": "flex", "altText": "卡片",
+                                 "contents": flex["contents"]}])
+
+    def test_flex_fallback_records_text_actually_sent(self):
+        # Flex 卡片送出失敗 -> 降級純文字: 記錄的必須是實際送出的純文字。
+        h = self._handler()
+        flex = {"altText": "卡片", "contents": {"body": {"contents": [
+            {"type": "text", "text": "卡"}]}}}
+        with mock.patch.object(h, "_post_reply", side_effect=[False, True]), \
+             mock.patch("handlers.suggestion_reply_handler.reply_record") as rr, \
+             mock.patch.object(config, "SUGGEST_FLEX_CARD", True), \
+             mock.patch.object(config, "AI_REPLY_RECORD", True):
+            ok = h._reply_via_token("rt-1", "純文字", "藍海天晴",
+                                    flex=flex, sug=dict(SUG))
+        self.assertTrue(ok)
+        sent = rr.record_suggestion_reply.call_args[0][1]
+        self.assertEqual(sent, [{"type": "text", "text": "純文字"}])
+
+    def test_post_push_records(self):
+        h = self._handler()
+        resp = mock.MagicMock()
+        resp.__enter__.return_value = mock.Mock(status=200)
+        with mock.patch("urllib.request.urlopen", return_value=resp), \
+             mock.patch("handlers.suggestion_reply_handler.reply_record") as rr, \
+             mock.patch.object(config, "AI_REPLY_RECORD", True):
+            ok = h._post_push("tok", "U-x", [{"type": "text", "text": "m"}],
+                              sug=dict(SUG))
+        self.assertTrue(ok)
+        self.assertEqual(rr.record_suggestion_reply.call_args[0][1],
+                         [{"type": "text", "text": "m"}])
+
+    def test_try_direct_reply_booking_records_both_messages(self):
+        # 訂房成功兩則(訂房內容 flex + 訂金匯款純文字) -> 記錄兩筆。
+        h = self._handler()
+        sug = dict(SUG, reply="訂房內容文字", booking={"ok": True},
+                   report2="訂金與匯款說明")
+        with mock.patch("handlers.suggestion_reply_handler._resolve_channel_token",
+                        return_value="tok"), \
+             mock.patch.object(h, "_post_reply", return_value=True), \
+             mock.patch("handlers.suggestion_reply_handler.reply_record") as rr, \
+             mock.patch.object(config, "DEBUG_SEND_ONLY_SPECIALUSER", False), \
+             mock.patch.object(config, "SUGGEST_FLEX_CARD", True), \
+             mock.patch.object(config, "AI_REPLY_RECORD", True):
+            direct = h._try_direct_reply(sug)
+        self.assertTrue(direct)
+        rr.record_suggestion_reply.assert_called_once()
+        sent = rr.record_suggestion_reply.call_args[0][1]
+        self.assertEqual(len(sent), 2)
+        self.assertEqual(sent[0]["type"], "flex")
+        self.assertEqual(sent[1], {"type": "text", "text": "訂金與匯款說明"})
+
+    def test_manual_notice_records(self):
+        h = self._handler()
+        with mock.patch("handlers.suggestion_reply_handler._resolve_channel_token",
+                        return_value="tok"), \
+             mock.patch.object(h, "_post_reply", return_value=True), \
+             mock.patch("handlers.suggestion_reply_handler.reply_record") as rr, \
+             mock.patch.object(config, "SUGGEST_FLEX_CARD", True), \
+             mock.patch.object(config, "AI_REPLY_RECORD", True):
+            ok = h._send_manual_notice(dict(SUG, reply_token="rt-1"))
+        self.assertTrue(ok)
+        rr.record_suggestion_reply.assert_called_once()
+        sent = rr.record_suggestion_reply.call_args[0][1]
+        self.assertEqual(len(sent), 1)
+
+    def test_record_exception_does_not_break_reply(self):
+        h = self._handler()
+        with mock.patch.object(h, "_post_reply", return_value=True), \
+             mock.patch("handlers.suggestion_reply_handler.reply_record") as rr, \
+             mock.patch.object(config, "AI_REPLY_RECORD", True):
+            rr.record_suggestion_reply.side_effect = RuntimeError("boom")
+            ok = h._reply_via_token("rt-1", "hi", "藍海天晴", sug=dict(SUG))
+        self.assertTrue(ok)
+
+    def test_no_sug_no_record(self):
+        h = self._handler()
+        with mock.patch.object(h, "_post_reply", return_value=True), \
+             mock.patch("handlers.suggestion_reply_handler.reply_record") as rr, \
+             mock.patch.object(config, "AI_REPLY_RECORD", True):
+            ok = h._reply_via_token("rt-1", "hi", "藍海天晴")
+        self.assertTrue(ok)
+        rr.record_suggestion_reply.assert_not_called()

@@ -33,6 +33,7 @@ from datetime import datetime
 
 import config
 import formats
+import reply_record
 from handlers.base import TopicHandler
 from handlers import email_notify, manager_notify, telegram_notify
 # 單一欄位(最新訊息/建議回覆)在 LINE 訊息中的截斷長度。
@@ -299,6 +300,23 @@ class SuggestionReplyHandler(TopicHandler):
         if not channel:
             print("[reply-suggest] 管理者通知: 所有通道失敗或未設定, 通知遺失。")
 
+    def _record_replies(self, sug: dict | None, sent: list) -> None:
+        """回覆成功: 把實際送出的訊息附加進 chat_history 聊天紀錄(fail-soft)。
+
+        Flex 卡片按 LINE WEB 記錄格式展平; 寫入後發布 events-line-synced,
+        LineChatWebNet 網頁 5 秒內自動重載。詳見 reply_record.py。
+        失敗只印 log, 永不影響對客人的回覆。
+        """
+        if sug is None or not config.AI_REPLY_RECORD:
+            return
+        try:
+            n = reply_record.record_suggestion_reply(sug, sent, producer=self.producer)
+            if n:
+                print(f"[reply-record] 已寫入聊天紀錄 {n} 則: "
+                      f"{sug.get('hotelname') or '?'}/{sug.get('name') or '?'}")
+        except Exception as e:
+            print(f"[reply-record] 寫入聊天紀錄失敗(不影響回覆): {e}")
+
     def _send_manual_notice(self, sug: dict) -> bool:
         """人工處理第一步: 用 reply token 通知客人「超出 AI 回覆範圍, 轉為人工處理」。
 
@@ -312,7 +330,7 @@ class SuggestionReplyHandler(TopicHandler):
         if rt:
             flex = _build_manual_notice_flex(sug)
             kwargs = {"flex": flex} if flex else {}
-            ok = self._reply_via_token(rt, MANUAL_NOTICE_TEXT, hotel, **kwargs)
+            ok = self._reply_via_token(rt, MANUAL_NOTICE_TEXT, hotel, sug=sug, **kwargs)
         if not ok and uid:
             # reply token 未帶/失效 -> push 補送轉人工通知(同一 channel token)。
             flex = _build_manual_notice_flex(sug)
@@ -321,7 +339,7 @@ class SuggestionReplyHandler(TopicHandler):
                       "altText": str(fl.get("altText") or "轉為人工處理"),
                       "contents": fl.get("contents") or {}}] if fl
                     else [{"type": "text", "text": MANUAL_NOTICE_TEXT}])
-            ok = self._post_push(_resolve_channel_token(hotel), uid, msgs)
+            ok = self._post_push(_resolve_channel_token(hotel), uid, msgs, sug=sug)
         print(f"[reply-suggest:manual] 轉人工通知客人 -> {hotel or '?'}/{sug.get('name') or '?'}: "
               f"{'成功' if ok else '失敗'}")
         return ok
@@ -358,7 +376,7 @@ class SuggestionReplyHandler(TopicHandler):
                 extra.append({"type": "text", "text": r2})
             kwargs["messages"] = [msg1] + extra
         hotel = str(sug.get("hotelname") or "")
-        if self._reply_via_token(rt, reply, hotel, **kwargs):
+        if self._reply_via_token(rt, reply, hotel, sug=sug, **kwargs):
             self._direct_via = "token"
             print(f"[reply-suggest] 直接回覆 -> {uid or '(無 user_id)'}: 已用 reply token 回覆客人")
             return True
@@ -372,7 +390,7 @@ class SuggestionReplyHandler(TopicHandler):
                                "altText": str(fl.get("altText") or ""),
                                "contents": fl.get("contents") or {}}] if fl
                              else [{"type": "text", "text": reply}])
-            if self._post_push(_resolve_channel_token(hotel), uid, push_msgs):
+            if self._post_push(_resolve_channel_token(hotel), uid, push_msgs, sug=sug):
                 self._direct_via = "push"
                 print(f"[reply-suggest] 直接回覆 -> {uid}: push 補送成功")
                 return True
@@ -382,7 +400,8 @@ class SuggestionReplyHandler(TopicHandler):
 
     def _reply_via_token(self, reply_token: str, text: str, hotelname: str = "",
                          flex: dict | None = None,
-                         messages: list | None = None) -> bool:
+                         messages: list | None = None,
+                         sug: dict | None = None) -> bool:
         """打 LINE Messaging API reply 端點回覆客人(token 依民宿名取用); 2xx 回 True。
 
         messages(多則訊息陣列, 例訂房成功 [訂房內容, 訂金卡片])存在時優先整組送出;
@@ -398,6 +417,7 @@ class SuggestionReplyHandler(TopicHandler):
             return False
         if messages:
             if self._post_reply(token, reply_token, messages):
+                self._record_replies(sug, messages)
                 print(f"[reply-suggest] 已用 {len(messages)} 則訊息直接回覆客人")
                 return True
             print("[reply-suggest] 多則訊息送出失敗, 降級純文字重試")
@@ -406,10 +426,15 @@ class SuggestionReplyHandler(TopicHandler):
                         "altText": str(flex.get("altText") or "房型房況與價格"),
                         "contents": flex.get("contents") or {}}
             if self._post_reply(token, reply_token, [flex_msg]):
+                self._record_replies(sug, [flex_msg])
                 print("[reply-suggest] 已用 Flex 卡片直接回覆客人")
                 return True
             print("[reply-suggest] Flex 卡片送出失敗, 改用純文字重試")
-        return self._post_reply(token, reply_token, [{"type": "text", "text": text}])
+        sent = [{"type": "text", "text": text}]
+        ok = self._post_reply(token, reply_token, sent)
+        if ok:
+            self._record_replies(sug, sent)
+        return ok
 
     def _post_reply(self, token: str, reply_token: str, messages: list) -> bool:
         """送 messages 到 reply 端點; 2xx 回 True。"""
@@ -439,7 +464,7 @@ class SuggestionReplyHandler(TopicHandler):
         print(f"[reply-suggest] reply 非 2xx: HTTP {code}")
         return False
 
-    def _post_push(self, token: str, user_id: str, messages: list) -> bool:
+    def _post_push(self, token: str, user_id: str, messages: list, sug: dict | None = None) -> bool:
         """用 LINE push 端點送 messages(reply token 失效時的補送通道); 2xx 回 True。"""
         if not token or not user_id or not messages:
             return False
@@ -465,6 +490,7 @@ class SuggestionReplyHandler(TopicHandler):
             print(f"[reply-suggest] push 例外: {e}")
             return False
         if 200 <= code < 300:
+            self._record_replies(sug, messages)
             print(f"[reply-suggest] push 成功 -> {user_id}")
             return True
         print(f"[reply-suggest] push 非 2xx: HTTP {code}")

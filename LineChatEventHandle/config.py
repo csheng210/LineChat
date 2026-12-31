@@ -327,6 +327,11 @@ CHAT_LINE_MESSAGE_UNREAD_DIR = Path(
 )
 # chat_history 目錄(同步寫入的聊天紀錄; 未讀紀錄以 Unread=true 標記)。
 CHAT_HISTORY_DIR = DATA_DIR / "chat_history"
+# ---- AI 回覆附加進聊天紀錄(reply_record) ----
+# LineChatAPI(8201) 基底網址: AI 回覆成功後 POST /api/chats/{file}/append 寫入聊天檔。
+LINE_CHAT_API_BASE = os.environ.get("LINE_CHAT_API_BASE", "http://127.0.0.1:8201")
+# AI_REPLY_RECORD=OFF 關閉「AI 回覆附加進聊天紀錄」(預設 ON)。
+AI_REPLY_RECORD = str(os.environ.get("AI_REPLY_RECORD", "ON")).strip().upper() not in ("OFF", "0", "NO")
 # line_user_map: userId <-> 民宿+顯示名 對照表(LineMessageHandler 每批累積寫入, 下游只讀)。
 LINE_USER_MAP_DIR = Path(
     os.environ.get("LINE_CHAT_LINE_USER_MAP_DIR") or (DATA_DIR / "line_user_map")
