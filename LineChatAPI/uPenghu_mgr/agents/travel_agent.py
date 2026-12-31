@@ -1,0 +1,702 @@
+r"""travel_agent.py -- 旅遊顧問 LangGraph State Machine agent.
+
+狀態流程 (規格見 LineChatAPI/docs/travel_agent-實作規格.md):
+    START -> classify (狀態0: 問題分類; LLM 主路徑 + 關鍵字備援)
+        -> route (確定性路由)
+        計畫書        -> 狀態1 plan    (dmid: 需求單商品逐 pdid 抓內容;
+                                        無 dmid: 請客人給訂單編號/入住日期)
+        行程通知訊息  -> 狀態2 notice  (同上, 以需求單為主)
+        型錄/推薦     -> 狀態3 catalog (mode=catalog 確定性清單 / mode=recommend LLM 推薦)
+        人工處理      -> 狀態4 manual  (固定文字, 不叫模型)
+        -> END
+
+分類/提示詞/上限設在 config/travel_agent.json (categories/prompts/limits),
+改檔即精煉, 不用改程式碼; 景點知識放 config/attractions/*.md|txt
+(glob 載入, 空檔/空目錄跳過, 之后丢檔即生效)。
+
+內容來源 (collect_travel_context): svc125 型錄/價格 (product_api)
++ 官網型錄頁 (fetch_web_catalog, fail-soft) + 景點 notes;
+新增來源只需加 loader, 節點不動。
+
+dmid 前置解析 (run_detail 內, graph 前): 外來 dmid > 提問內 #編號 > line_user_id
+    反查需求單 (demand_bill_agent resolve_demands+pick_candidate, 排除取消/作廢,
+    取未來最近); 狀態1/2 無需求單 -> need_dmid_reply 請客人給訂單編號.
+
+run() 介面: run(question, *, chat_text="", dmid=0, line_user_id="", force_fallback=False) -> str
+CLI (LineChatAPI 目錄, .venv Python):
+  .venv\Scripts\python.exe -m uPenghu_mgr.agents.travel_agent --question "幫我規劃三天兩夜" [--dmid 52726] [--line-user-id U6bc...] [--fallback] [--show-state]
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import sys
+from pathlib import Path
+from typing import TypedDict
+
+from ..api_clients import product_api
+from ..libs.llm import build_llm
+from .demand_bill_agent import _is_cancelled, pick_candidate, resolve_demands
+
+_CONFIG_FILE = Path(__file__).resolve().parents[1] / "config" / "travel_agent.json"
+_ATTRACTIONS_DIR = Path(__file__).resolve().parents[1] / "config" / "attractions"
+_GROUP_ORDER = ["住宿", "接送", "交通", "行程"]
+_DEFAULT_MANUAL_REPLY = "這部分需要由店員親自為您處理~ 已通知店員, 會盡快與您聯絡喔~ 謝謝"
+_DEFAULT_NEED_DMID_REPLY = ("幫您規劃行程或寫行前通知之前, 需要先找到您的訂單~ "
+                            "請提供訂單編號(#編號), 或告知入住日期與住宿的民宿名稱, "
+                            "我們確認後馬上為您安排~ 謝謝")
+_DMID_Q_RE = re.compile(r"#(\d{3,7})|(?:需求單|訂單|明細)\s*(\d{3,7})")
+_STATE_BY_CATEGORY = {"plan": 1, "notice": 2, "recommend": 3, "catalog": 3, "manual": 4}
+_NODE_BY_CATEGORY = {"plan": "plan", "notice": "notice",
+                     "recommend": "catalog", "catalog": "catalog", "manual": "manual"}
+_DEFAULT_PLAN_PROMPT = ("你是澎湖民宿的旅遊顧問, 根據背景資料替客人寫旅遊計畫書; "
+                        "只用資料中有的產品/價格/景點, 嚴禁捏造; 繁體中文純文字, LINE 友善。")
+_DEFAULT_NOTICE_PROMPT = ("你是澎湖民宿的客服助理, 根據背景資料寫行程通知訊息; "
+                          "以資料為準, 嚴禁捏造; 繁體中文純文字, LINE 友善。")
+_DEFAULT_CATALOG_PROMPT = "把型錄清單整理成選單訊息; 不增刪項目、不改價格; 繁體中文純文字。"
+_DEFAULT_RECOMMEND_PROMPT = ("根據背景資料與客人提問推薦 2~4 個行程/套裝/加購, 各附一句理由; "
+                             "只用資料中有的項目; 繁體中文純文字。")
+
+
+class TravelState(TypedDict, total=False):
+    question: str        # 客人提問
+    chat_text: str       # 可選: 整段聊天紀錄
+    dmid: int            # 可選: 需求單編號 (狀態1/2 脈絡來源)
+    line_user_id: str    # LINE userId (前置解析: 反查需求單)
+    other_demands: str   # 其他需求單提示 (名稱+日期, 不含價)
+    resolve: str         # dmid 解析來源 (question|uid-<kind>|uid-none|uid-error:..)
+    cfg: dict            # travel_agent.json 設定 (run_detail 載入帶入)
+    force_fallback: bool # True 跳過所有 LLM (確定性路徑)
+    category: str        # 狀態0 分類: plan|notice|recommend|catalog|manual
+    mode: str            # 狀態3: catalog|recommend
+    reply: str           # 各狀態產出的回覆文字
+    context: dict        # 狀態抓到的背景資料 (除錯用)
+
+
+# ---------- 設定載入 ----------
+
+def load_travel_config(path=None) -> dict:
+    """travel_agent.json -> dict; 讀取失敗擲例外 (呼叫端處理)."""
+    p = Path(path) if path else _CONFIG_FILE
+    return json.loads(p.read_text(encoding="utf-8-sig"))
+
+
+def _prompt_text(cfg: dict, key: str, default: str) -> str:
+    """prompts.<key> (字串或字串陣列) -> 單一文字; 空 -> default."""
+    v = (cfg.get("prompts") or {}).get(key)
+    if isinstance(v, list):
+        return "\n".join(str(x) for x in v if str(x).strip())
+    return str(v or "").strip() or default
+
+
+# ---------- dmid 前置解析 (line_user_id -> 需求單) ----------
+
+def _others_note_text(rows: list, *, limit: int = 3) -> str:
+    """其他需求單提示: 名稱+日期 (不含價), 供模型行文時提及."""
+    dated = []
+    for r in rows or []:
+        if not isinstance(r, dict):
+            continue
+        dmid = int(r.get("dmid") or 0)
+        if dmid <= 0:
+            continue
+        seg = "#{}".format(dmid)
+        name = str(r.get("contact") or "").strip()
+        if name:
+            seg += " " + name
+        start = str(r.get("start") or "")
+        end = str(r.get("end") or "")
+        if re.match(r"^\d{4}-\d{2}-\d{2}$", start) and not start.startswith("0001"):
+            seg += " {} ~ {}".format(start, end or start)
+        dated.append(seg)
+    if not dated:
+        return ""
+    lines = ["== 旅客其他需求單 (僅名稱+日期, 不含價) =="]
+    lines.extend("  " + s for s in dated[:limit])
+    if len(dated) > limit:
+        lines.append("  …還有 {} 筆".format(len(dated) - limit))
+    lines.append("(客人問到其他單時, 請其告知訂單編號再查)")
+    return "\n".join(lines)
+
+
+def _resolve_dmid(question: str, dmid: int, line_user_id: str) -> tuple:
+    """dmid 解析優先序: 外來 dmid > 提問內 #編號 > line_user_id 反查.
+
+    反查: 排除取消/作廢單 -> pick_candidate 取未來最近一筆; 其餘單給
+    名稱+日期提示 (不含價). 回傳 (dmid, other_note, resolve_info).
+    mgr/網路失敗 -> 保持原 dmid, info 記 uid-error (降級, 不中斷).
+    """
+    dmid = int(dmid or 0)
+    info = ""
+    if dmid <= 0:
+        m = _DMID_Q_RE.search(str(question or ""))
+        if m:
+            dmid = int(m.group(1) or m.group(2) or 0)
+            if dmid > 0:
+                info = "question"
+    other_note = ""
+    if dmid <= 0 and str(line_user_id or "").strip():
+        try:
+            rows = [r for r in resolve_demands(line_user_id) if not _is_cancelled(r)]
+            row, kind = pick_candidate(rows)
+            if row and int(row.get("dmid") or 0) > 0:
+                dmid = int(row["dmid"])
+                info = "uid-" + str(kind)
+                others = [r for r in rows if int(r.get("dmid") or 0) != dmid]
+                other_note = _others_note_text(others, limit=3)
+            else:
+                info = "uid-none"
+        except Exception as exc:  # noqa: BLE001 - 解析失敗降級為無 dmid
+            info = "uid-error: {}".format(exc)
+    return dmid, other_note, info
+
+
+# ---------- 狀態0: 問題分類 ----------
+
+def classify_by_keywords(question: str, cfg: dict) -> str:
+    """確定性分類備援: 逐分類掃關鍵字 (config 順序), 第一命中即分類; 無命中 -> default."""
+    q = str(question or "")
+    for c in cfg.get("categories") or []:
+        for kw in c.get("keywords") or []:
+            if kw and str(kw) in q:
+                return str(c.get("id"))
+    return str(cfg.get("default_category") or "manual")
+
+
+def _resp_text(resp) -> str:
+    """LLM 回應 -> 純文字 (字串或多塊 content)."""
+    content = getattr(resp, "content", "")
+    if isinstance(content, list):
+        content = "".join(str(b.get("text", "")) if isinstance(b, dict) else str(b)
+                          for b in content)
+    return str(content or "").strip()
+
+
+def _llm_classify(question: str, cfg: dict) -> str | None:
+    """LLM 分類: 提示詞由 categories 動態組合; 回傳合法分类id 或 None."""
+    cats = cfg.get("categories") or []
+    lines = ["- {}: {} — {}".format(c.get("id"), c.get("name"), c.get("description"))
+             for c in cats]
+    system = ("你是澎湖民宿旅遊客服的分類助理, 把客人提問分成最貼切的一類。\n"
+              + "\n".join(lines)
+              + "\n只輸出一行 JSON, 不要其他文字:\n"
+              + '{"category": "分類id", "reason": "15字以内理由"}')
+    resp = build_llm().invoke([("system", system), ("user", str(question or ""))])
+    raw = _resp_text(resp)
+    s, e = raw.find("{"), raw.rfind("}")
+    if s < 0 or e <= s:
+        return None
+    try:
+        data = json.loads(raw[s:e + 1])
+    except (json.JSONDecodeError, ValueError):
+        return None
+    valid = {str(c.get("id")) for c in cats}
+    cat = str((data or {}).get("category") or "")
+    return cat if cat in valid else None
+
+
+def _llm_compose(system_prompt: str, user_text: str) -> str:
+    """系統提示 + 使用者文字 -> 模型輸出文字 (單呼叫, 無 tool)."""
+    resp = build_llm().invoke([("system", system_prompt), ("user", user_text)])
+    return _resp_text(resp)
+
+
+def node_classify(state: TravelState) -> dict:
+    """狀態0: 問題分類 (LLM 主路徑, 失敗/force_fallback 改關鍵字)."""
+    cfg = state.get("cfg") or load_travel_config()
+    question = str(state.get("question") or "").strip() or str(state.get("chat_text") or "").strip()
+    category = None
+    if not state.get("force_fallback") and question:
+        try:
+            category = _llm_classify(question, cfg)
+        except Exception as exc:  # noqa: BLE001 - 模型掛掉走關鍵字備援
+            print("[travel_agent] 分類 LLM 失敗, 改關鍵字: {}".format(exc), file=sys.stderr)
+    if category is None:
+        category = classify_by_keywords(question, cfg)
+    cat = next((c for c in (cfg.get("categories") or []) if c.get("id") == category), None)
+    state["category"] = category
+    state["mode"] = str((cat or {}).get("mode")
+                        or ("catalog" if (cat or {}).get("state") == 3 else ""))
+    return state
+
+
+def route_after_classify(state: TravelState) -> str:
+    """確定性路由: recommend/catalog 同走 catalog 節點 (mode 旗標區分)."""
+    return _NODE_BY_CATEGORY.get(str(state.get("category") or ""), "manual")
+
+
+# ---------- 景點知識 (config/attractions/*.md|txt) ----------
+
+def load_attraction_notes(dir=None, *, file_max: int = 4000, total_max: int = 8000) -> list:
+    """glob 景點目錄 (*.md/*.txt, 檔名排序); 空檔跳過; 單檔/總量截斷.
+
+    目錄不存在/空 -> [] (fail-soft, 不擋流程)。環境變數 TRAVEL_ATTRACTIONS_DIR 可覆寫目錄。
+    """
+    d = Path(dir) if dir else Path(os.environ.get("TRAVEL_ATTRACTIONS_DIR") or _ATTRACTIONS_DIR)
+    if not d.is_dir():
+        return []
+    notes: list = []
+    total = 0
+    for p in sorted(d.iterdir()):
+        if not p.is_file() or p.suffix.lower() not in (".md", ".txt"):
+            continue
+        try:
+            text = p.read_text(encoding="utf-8-sig").strip()
+        except OSError:
+            continue
+        if not text:
+            continue
+        text = text[:file_max]
+        if total + len(text) > total_max:
+            text = text[:max(0, total_max - total)]
+        if not text.strip():
+            continue
+        notes.append({"file": p.name, "text": text})
+        total += len(text)
+        if total >= total_max:
+            break
+    return notes
+
+
+# ---------- 背景資料收集 (內容來源層) ----------
+
+def collect_travel_context(question: str = "", dmid: int = 0, *, cfg: dict | None = None,
+                           other_demands: str = "") -> dict:
+    """狀態1/2/3(recommend) 的背景資料.
+
+    有 dmid: 需求單商品逐 pdid 抓內容 (型錄+價格+官網型錄, fail-soft);
+    無 dmid: 全型錄分組 (節點端以摘要+上限帶入 prompt)。
+    兩種情況都附型錄摘要與景點 notes; 各來源獨立 fail-soft, 失敗記 error 欄。
+    """
+    cfg = cfg or load_travel_config()
+    limits = cfg.get("limits") or {}
+    ctx: dict = {"dmid": int(dmid or 0), "demand": None, "demand_error": "",
+                 "catalog": None, "catalog_error": "", "attractions": [],
+                 "other_demands": str(other_demands or "")}
+    if ctx["dmid"] > 0:
+        try:
+            ctx["demand"] = product_api.fetch_demand_products(
+                ctx["dmid"], with_catalog=True, with_prices=True)
+        except (product_api.ProductError, ValueError) as exc:
+            ctx["demand_error"] = str(exc)
+    try:
+        ctx["catalog"] = product_api.group_products(product_api.fetch_all_products())
+    except product_api.ProductError as exc:
+        ctx["catalog_error"] = str(exc)
+    ctx["attractions"] = load_attraction_notes(
+        file_max=int(limits.get("attraction_file_max_chars", 4000)),
+        total_max=int(limits.get("attraction_total_max_chars", 8000)))
+    return ctx
+
+
+# ---------- 脈絡文字渲染 (數字全部轉述, 模型不重算) ----------
+
+def _prices_one_line(prices: list) -> str:
+    """PriceTable 列 -> '淡季 1700; 小旺季 平日2480/假日2880' (Special 價優先)."""
+    parts = []
+    for r in prices or []:
+        if not isinstance(r, dict):
+            continue
+        nm = str(r.get("PriceName") or "").strip()
+        wd = r.get("PriceNormalSpecial")
+        if wd in (None, ""):
+            wd = r.get("PriceNormalOrig")
+        hol = r.get("PriceHolidaySpecial")
+        if hol in (None, ""):
+            hol = r.get("PriceHolidayOrig")
+        seg = nm
+        try:
+            if wd is not None and hol is not None and str(wd) != str(hol):
+                seg += " 平日{}/假日{}".format(wd, hol)
+            elif wd is not None:
+                seg += " {}".format(wd)
+        except (TypeError, ValueError):
+            pass
+        if seg.strip():
+            parts.append(seg.strip())
+    return "; ".join(parts)
+
+
+def _seasons_one_line(cat: dict) -> str:
+    """官網型錄 parsed dict -> '每人起價 TWD 1,700; 旺季 假日X/平日Y'."""
+    parts = []
+    pf = cat.get("price_from")
+    if pf:
+        try:
+            parts.append("每人起價 TWD {:,}".format(int(pf)))
+        except (TypeError, ValueError):
+            pass
+    for s in cat.get("seasons") or []:
+        if not isinstance(s, dict):
+            continue
+        label = str(s.get("label") or "").strip()
+        hol, wd = s.get("holiday"), s.get("weekday")
+        seg = label
+        if hol is not None and wd is not None and hol != wd:
+            seg += " 假日{}/平日{}".format(hol, wd)
+        elif hol is not None:
+            seg += " {}".format(hol)
+        if seg.strip():
+            parts.append(seg)
+    return "; ".join(parts)
+
+
+def _demand_block(demand: dict, limits: dict) -> str:
+    """需求單商品 -> 文字塊 (逐項: 名稱/價格/型錄價/進退房/說明)."""
+    dmax = int(limits.get("desc_max_chars", 100))
+    lines = ["== 需求單 #{} 已訂產品 ==".format(demand.get("dmid"))]
+    groups = demand.get("groups") or {}
+    for g in _GROUP_ORDER + ["其他"]:
+        items = groups.get(g) or []
+        if not items:
+            continue
+        lines.append("-- {} --".format(g))
+        for it in items:
+            if not isinstance(it, dict):
+                continue
+            head = "[{}] {} {}".format(it.get("pdid"), g, it.get("pdname") or "")
+            if it.get("cpname"):
+                head += " ({})".format(it["cpname"])
+            if it.get("price") not in (None, "", 0):
+                head += " 單價:{} {}".format(it.get("price"), it.get("price_name") or "")
+            if it.get("confirm_count"):
+                head += " x{}".format(it["confirm_count"])
+            lines.append("  " + head.strip())
+            wc = it.get("web_catalog") or {}
+            if wc.get("ok"):
+                seg = _seasons_one_line(wc)
+                if seg:
+                    lines.append("    型錄: " + seg)
+                if wc.get("checkin") or wc.get("checkout"):
+                    lines.append("    進房:{} 退房:{}".format(
+                        wc.get("checkin") or "", wc.get("checkout") or ""))
+                if wc.get("desc"):
+                    lines.append("    說明: " + str(wc["desc"])[:120])
+            elif it.get("prices"):
+                seg = _prices_one_line(it["prices"])
+                if seg:
+                    lines.append("    價格: " + seg)
+            desc = str(it.get("desc") or "").strip()
+            if desc:
+                lines.append("    簡介: " + desc[:dmax])
+    return "\n".join(lines)
+
+
+def _catalog_summary(groups: dict, limits: dict) -> str:
+    """全型錄分組 -> 摘要文字塊 (每組前 catalog_per_group 筆, PDDesc 截斷)."""
+    per = int(limits.get("catalog_per_group", 20))
+    dmax = int(limits.get("desc_max_chars", 100))
+    lines = ["== 型錄摘要 (每組最多 {} 筆) ==".format(per)]
+    for g in _GROUP_ORDER + ["其他"]:
+        rows = groups.get(g) or []
+        if not rows:
+            continue
+        lines.append("-- {} (共 {} 筆)".format(g, len(rows)))
+        for r in rows[:per]:
+            if not isinstance(r, dict):
+                continue
+            line = "[{}] {} {}".format(r.get("PDID"), r.get("CPName") or "",
+                                       r.get("PDName") or "")
+            desc = str(r.get("PDDesc") or "").strip()
+            if desc:
+                line += ": " + desc[:dmax]
+            lines.append("  " + line)
+    return "\n".join(lines)
+
+
+def _context_block(ctx: dict, limits: dict, *, question: str = "") -> str:
+    """背景資料 -> 單一 prompt 文字塊 (提問/需求單/型錄摘要/景點)."""
+    parts = []
+    if question:
+        parts.append("== 客人提問 ==\n" + str(question))
+    if ctx.get("demand"):
+        parts.append(_demand_block(ctx["demand"], limits))
+    if ctx.get("demand_error"):
+        parts.append("(需求單查詢失敗: {})".format(ctx["demand_error"]))
+    if ctx.get("other_demands"):
+        parts.append(str(ctx["other_demands"]))
+    if ctx.get("catalog"):
+        parts.append(_catalog_summary(ctx["catalog"], limits))
+    if ctx.get("catalog_error"):
+        parts.append("(型錄查詢失敗: {})".format(ctx["catalog_error"]))
+    if ctx.get("attractions"):
+        parts.append("== 澎湖景點 ==\n" + "\n\n".join(
+            "[{}]\n{}".format(n.get("file"), n.get("text")) for n in ctx["attractions"]))
+    return "\n\n".join(parts)
+
+
+# ---------- 型錄確定性清單 (狀態3 catalog 模式) ----------
+
+def _starting_price(prices: list):
+    """PriceTable 列 -> 每人起價 (各列 Special 價最小值); 無 -> None."""
+    vals = []
+    for r in prices or []:
+        if not isinstance(r, dict):
+            continue
+        for k in ("PriceNormalSpecial", "PriceHolidaySpecial"):
+            try:
+                iv = int(str(r.get(k) or "").replace(",", ""))
+            except (TypeError, ValueError):
+                continue
+            if iv > 0:
+                vals.append(iv)
+    return min(vals) if vals else None
+
+
+def _catalog_listing(groups: dict, limits: dict) -> str:
+    """型錄確定性清單: 住宿三家批次價格表補起價; 其他組前 catalog_price_probe 筆探價."""
+    per = int(limits.get("catalog_per_group", 20))
+    probe = int(limits.get("catalog_price_probe", 10))
+    lines = ["== 旅遊行程型錄 =="]
+    price_maps: dict = {}
+    for cpid in sorted(product_api.BNB_CPIDS):
+        try:
+            price_maps[cpid] = product_api.fetch_price_table_for_cpid(cpid)
+        except product_api.ProductError:
+            price_maps[cpid] = {}
+    for g in _GROUP_ORDER + ["其他"]:
+        rows = groups.get(g) or []
+        if not rows:
+            continue
+        lines.append("-- {} (共 {} 筆)".format(g, len(rows)))
+        for i, r in enumerate(rows[:per]):
+            if not isinstance(r, dict):
+                continue
+            pdid = int(r.get("PDID") or 0)
+            cpid = r.get("CPID")
+            line = "  [{}] {}".format(pdid, r.get("PDName") or "")
+            sp = None
+            if g == "住宿" and cpid in price_maps:
+                sp = _starting_price((price_maps[cpid] or {}).get(pdid) or [])
+            elif i < probe:
+                try:
+                    sp = _starting_price(product_api.fetch_price_table(
+                        pdid, cpid=cpid, timeout=6.0))
+                except product_api.ProductError:
+                    sp = None
+            if sp:
+                line += " — 每人起價 TWD {:,}".format(sp)
+            if g != "住宿" and r.get("DepPDName"):
+                line += " ({})".format(r["DepPDName"])
+            lines.append(line)
+        if len(rows) > per:
+            lines.append("  …其餘 {} 筆從略, 需要完整清單再跟我們說".format(len(rows) - per))
+    return "\n".join(lines)
+
+
+# ---------- 狀態1/2: 計畫書 / 通知訊息 ----------
+
+def _system_outline(ctx: dict, limits: dict, *, title: str) -> str:
+    """模型暫停時的確定性後備: 直接整理背景資料重點."""
+    lines = ["【{}】".format(title), ""]
+    lines.append(_context_block(ctx, limits))
+    lines.append("")
+    lines.append("(模型暫停, 先給重點整理; 店員會再補充)")
+    return "\n".join(lines).strip()
+
+
+def _compose_state(state: TravelState, *, prompt_key: str, default_prompt: str,
+                   outline_title: str) -> dict:
+    """狀態1/2 共用流程: 收背景資料 -> LLM 撰寫; 失敗/force_fallback -> 系統整理."""
+    cfg = state.get("cfg") or load_travel_config()
+    if int(state.get("dmid") or 0) <= 0:
+        # 無需求單: 計畫書/通知改請客人給訂單編號或入住日期 (視同人工)
+        state["category"] = "manual"
+        state["reply"] = str(cfg.get("need_dmid_reply") or _DEFAULT_NEED_DMID_REPLY)
+        return state
+    limits = cfg.get("limits") or {}
+    question = str(state.get("question") or "").strip()
+    ctx = collect_travel_context(question, int(state.get("dmid") or 0), cfg=cfg,
+                                 other_demands=state.get("other_demands") or "")
+    state["context"] = ctx
+    block = _context_block(ctx, limits, question=question)
+    reply = ""
+    if not state.get("force_fallback"):
+        try:
+            reply = _llm_compose(_prompt_text(cfg, prompt_key, default_prompt), block)
+        except Exception as exc:  # noqa: BLE001 - 模型掛掉走確定性整理
+            print("[travel_agent] {} LLM 失敗, 改系統整理: {}".format(prompt_key, exc),
+                  file=sys.stderr)
+    state["reply"] = reply or _system_outline(ctx, limits, title=outline_title)
+    return state
+
+
+def node_plan(state: TravelState) -> dict:
+    """狀態1: 寫旅遊計畫書 (dmid 需求單商品 / 型錄摘要 + 景點 -> LLM 組文)."""
+    return _compose_state(state, prompt_key="plan", default_prompt=_DEFAULT_PLAN_PROMPT,
+                          outline_title="旅遊計畫 (系統整理)")
+
+
+def node_notice(state: TravelState) -> dict:
+    """狀態2: 寫行程通知訊息 (以需求單商品為主, 附景點順遊)."""
+    return _compose_state(state, prompt_key="notice", default_prompt=_DEFAULT_NOTICE_PROMPT,
+                          outline_title="行程通知 (系統整理)")
+
+
+# ---------- 狀態3: 型錄 / 推薦 ----------
+
+def _recommend_fallback(ctx: dict, limits: dict) -> str:
+    """推薦的確定性後備: 各組前 3 筆列名."""
+    groups = ctx.get("catalog") or {}
+    lines = ["【推薦摘要 (系統整理)】"]
+    for g in _GROUP_ORDER:
+        rows = (groups.get(g) or [])[:3]
+        if rows:
+            lines.append("-- {} --".format(g))
+            for r in rows:
+                if isinstance(r, dict):
+                    lines.append("  [{}] {} {}".format(
+                        r.get("PDID"), r.get("CPName") or "", r.get("PDName") or ""))
+    lines.append("")
+    lines.append("(模型暫停, 先列各組前幾筆; 店員會再補充推薦)")
+    return "\n".join(lines)
+
+
+def node_catalog(state: TravelState) -> dict:
+    """狀態3: mode=catalog 確定性型錄清單 (可選 LLM 排版); mode=recommend LLM 推薦."""
+    cfg = state.get("cfg") or load_travel_config()
+    limits = cfg.get("limits") or {}
+    mode = str(state.get("mode") or "catalog")
+    question = str(state.get("question") or "").strip()
+    if mode == "recommend":
+        ctx = collect_travel_context(question, int(state.get("dmid") or 0), cfg=cfg,
+                                     other_demands=state.get("other_demands") or "")
+        state["context"] = ctx
+        block = _context_block(ctx, limits, question=question)
+        reply = ""
+        if not state.get("force_fallback"):
+            try:
+                reply = _llm_compose(
+                    _prompt_text(cfg, "recommend", _DEFAULT_RECOMMEND_PROMPT), block)
+            except Exception as exc:  # noqa: BLE001
+                print("[travel_agent] 推薦 LLM 失敗, 改系統摘要: {}".format(exc),
+                      file=sys.stderr)
+        state["reply"] = reply or _recommend_fallback(ctx, limits)
+        return state
+    # mode=catalog: 確定性清單 (+ limits.catalog_llm_polish 可開 LLM 排版)
+    try:
+        groups = product_api.group_products(product_api.fetch_all_products())
+    except product_api.ProductError as exc:
+        state["reply"] = "型錄查詢失敗: {}".format(exc)
+        return state
+    base = _catalog_listing(groups, limits)
+    reply = ""
+    if limits.get("catalog_llm_polish") and not state.get("force_fallback"):
+        try:
+            reply = _llm_compose(
+                _prompt_text(cfg, "catalog", _DEFAULT_CATALOG_PROMPT), base)
+        except Exception as exc:  # noqa: BLE001 - 排版失敗用確定性清單
+            print("[travel_agent] 型錄排版 LLM 失敗, 用確定性清單: {}".format(exc),
+                  file=sys.stderr)
+    state["reply"] = reply or base
+    return state
+
+
+# ---------- 狀態4: 人工處理 ----------
+
+def node_manual(state: TravelState) -> dict:
+    """狀態4: 固定轉人工文字 (不叫模型); 文字可於 travel_agent.json manual_reply 調整."""
+    cfg = state.get("cfg") or load_travel_config()
+    state["reply"] = str(cfg.get("manual_reply") or _DEFAULT_MANUAL_REPLY)
+    return state
+
+
+# ---------- 狀態機組裝 ----------
+
+def build_graph():
+    """LangGraph StateGraph: classify -> (路由) -> 狀態1/2/3/4 -> END."""
+    from langgraph.graph import END, StateGraph
+
+    g = StateGraph(TravelState)
+    g.add_node("classify", node_classify)
+    g.add_node("plan", node_plan)
+    g.add_node("notice", node_notice)
+    g.add_node("catalog", node_catalog)
+    g.add_node("manual", node_manual)
+    g.set_entry_point("classify")
+    g.add_conditional_edges("classify", route_after_classify,
+                            {"plan": "plan", "notice": "notice",
+                             "catalog": "catalog", "manual": "manual"})
+    for n in ("plan", "notice", "catalog", "manual"):
+        g.add_edge(n, END)
+    return g.compile()
+
+
+# ---------- 對外主函式 ----------
+
+def run_detail(question: str, *, chat_text: str = "", dmid: int = 0,
+               line_user_id: str = "", force_fallback: bool = False) -> dict:
+    """執行旅遊顧問狀態機, 回傳:
+
+    {"state": 狀態碼(1~4), "category": 分類id, "mode": "catalog|recommend",
+     "reply": 回覆文字, "resolve": dmid 解析來源}
+
+    state: 1=計畫書 2=通知訊息 3=型錄/推薦 4=人工。
+    question 為空時以 chat_text 代用; force_fallback=True 全程確定性路徑。
+    dmid 解析: 外來 dmid > 提問內 #編號 > line_user_id 反查需求單
+    (排除取消/作廢, 取未來最近); 狀態1/2 無需求單 -> 請客人給訂單編號.
+    """
+    question = str(question or "").strip() or str(chat_text or "").strip()
+    cfg = load_travel_config()
+    dmid, other_note, resolve_info = _resolve_dmid(question, dmid, line_user_id)
+    state: TravelState = {"question": question, "chat_text": str(chat_text or ""),
+                          "dmid": dmid, "cfg": cfg,
+                          "force_fallback": force_fallback,
+                          "other_demands": other_note, "resolve": resolve_info}
+    try:
+        result = build_graph().invoke(state)
+    except Exception as exc:  # noqa: BLE001 - 圖失敗 -> 關鍵字分類 + 人工後備
+        print("[travel_agent] 狀態機失敗: {}".format(exc), file=sys.stderr)
+        try:
+            category = classify_by_keywords(question, cfg)
+        except Exception:  # noqa: BLE001
+            category = "manual"
+        return {"state": _STATE_BY_CATEGORY.get(category, 4), "category": category,
+                "mode": "", "resolve": resolve_info,
+                "reply": "[travel agent 執行失敗] {}\n\n{}".format(
+                    exc, cfg.get("manual_reply") or _DEFAULT_MANUAL_REPLY)}
+    category = str(result.get("category") or "manual")
+    reply = str(result.get("reply") or "").strip()
+    if not reply:
+        reply = str(cfg.get("manual_reply") or _DEFAULT_MANUAL_REPLY)
+    return {"state": _STATE_BY_CATEGORY.get(category, 4), "category": category,
+            "mode": str(result.get("mode") or ""), "resolve": resolve_info,
+            "reply": reply}
+
+
+def run(question: str, *, chat_text: str = "", dmid: int = 0,
+        line_user_id: str = "", force_fallback: bool = False) -> str:
+    """執行旅遊顧問狀態機, 回傳回覆文字 (run_detail 的 reply 欄位)."""
+    return run_detail(question, chat_text=chat_text, dmid=dmid,
+                      line_user_id=line_user_id,
+                      force_fallback=force_fallback)["reply"]
+
+
+def main(argv=None):
+    import argparse
+    from uPenghu_mgr.libs.envfile import load_env_file
+    load_env_file()
+    ap = argparse.ArgumentParser(
+        description="旅遊顧問 agent (分類 -> 計畫書/通知/型錄推薦/人工)")
+    ap.add_argument("--question", default="", help="客人提問")
+    ap.add_argument("--chat-text", default="", help="可選: 整段聊天紀錄")
+    ap.add_argument("--dmid", type=int, default=0, help="可選: 需求單編號 (狀態1/2 脈絡)")
+    ap.add_argument("--line-user-id", default="", help="可選: LINE userId (dmid 未給時反查需求單)")
+    ap.add_argument("--fallback", action="store_true", help="跳過 LLM, 全程確定性路徑")
+    ap.add_argument("--show-state", action="store_true", help="stderr 印出狀態/分類/模式")
+    args = ap.parse_args(argv)
+    question = args.question or args.chat_text
+    if not str(question).strip():
+        ap.error("--question 或 --chat-text 至少給一個")
+    out = run_detail(question, chat_text=args.chat_text, dmid=args.dmid,
+                     line_user_id=args.line_user_id, force_fallback=args.fallback)
+    if args.show_state:
+        print("[state={} category={} mode={}]".format(
+            out["state"], out["category"], out["mode"]), file=sys.stderr)
+    print(out["reply"])
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

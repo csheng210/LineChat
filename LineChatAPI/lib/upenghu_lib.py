@@ -92,3 +92,31 @@ def room_query_info_detail(prompt: str, chat_text: str = "", question: str = "",
     return room_query_info_agent.run_detail(prompt, chat_text=chat_text,
                                             question=question,
                                             force_fallback=fallback)
+
+
+def travel_consult_detail(prompt: str, chat_text: str = "", question: str = "",
+                          dmid: int = 0, fallback: bool = False,
+                          line_user_id: str = "") -> dict:
+    """旅遊顧問 agent 明細: {"state": 1~4, "category", "mode", "reply", "resolve"}。
+
+    question 為分類錨點(空時用 prompt); chat_text 為整段聊天紀錄;
+    dmid>0 時計畫書/通知訊息以該需求單商品為脈絡;
+    line_user_id: dmid 未給時反查需求單(排除取消單, 取未來最近); fallback 跳過 LLM。
+    """
+    from uPenghu_mgr.agents import travel_agent
+
+    return travel_agent.run_detail(str(question or "").strip() or str(prompt or ""),
+                                   chat_text=chat_text, dmid=dmid,
+                                   line_user_id=str(line_user_id or "").strip(),
+                                   force_fallback=fallback)
+
+
+def demand_bill_ask_detail(question: str = "", line_user_id: str = "",
+                           chat_text: str = "") -> dict:
+    """第 8 類訂單/消費明細 agent: {"state": bill|manual|notfound|error,
+    "reply", "route", "dmid"}。"""
+    from uPenghu_mgr.agents import demand_bill_agent
+
+    return demand_bill_agent.run_detail(line_user_id=str(line_user_id or "").strip(),
+                                        question=str(question or "").strip(),
+                                        chat_text=str(chat_text or ""))

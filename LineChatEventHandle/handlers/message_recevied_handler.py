@@ -356,6 +356,23 @@ def _query_info_force_reason(pending, chat_path, person) -> str:
     return ""
 
 
+def _demand_bill_override(result, refs):
+    """第 8 類消費明細: agent 定稿文字(合計/已付/尾款)不能被第二回模型改寫;
+    state=bill 時建議回覆直接用 agent report。"""
+    for r in refs or []:
+        if isinstance(r, dict) and r.get("agent_state") == "bill":
+            text = str(r.get("text") or "").strip()
+            if text:
+                out = dict(result or {})
+                out["reply"] = text
+                basis = list(out.get("basis") or [])
+                basis.append("demand bill: 建議回覆用 agent 定稿文字")
+                out["basis"] = basis
+                print("[reply-suggest] demand bill -> 建議回覆改用 agent 定稿文字")
+                return out
+    return result
+
+
 def _booking_defer_override(result, refs):
     """狀態4(defer): agent 的緩打文字是定稿, 第二回模型常改寫成「已幫您取消」
     等語意(實際只是暫緩、沒有取消)。defer 時直接用 agent report 當建議回覆。"""
@@ -533,6 +550,8 @@ def _two_round_suggest(mod, anlz, hotel, person, content, *, chat_dir, rag_dir, 
     result = _booking_defer_override(result, refs)
     # 狀態3(訂房成功): 金額/合計是定稿數字, 同樣直接用 agent 文字
     result = _booking_success_override(result, refs)
+    # 第 8 類消費明細: 金額定稿, 直接用 agent 文字
+    result = _demand_bill_override(result, refs)
     return result, classification, pending, refs
 
 

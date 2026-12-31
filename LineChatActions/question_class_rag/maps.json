@@ -38,7 +38,7 @@
       "format": "flex_general_card.py"
     },
     "8. 訂單查詢與訂單變更與訂單取消": {
-      "agent": "",
+      "agent": "demand_bill_agent",
       "ref": "08-訂單查詢與訂單變更與訂單取消.md",
       "format": "flex_general_card.py"
     },
@@ -48,7 +48,7 @@
       "format": "flex_general_card.py"
     },
     "10. 澎湖行程推薦與澎湖租車與代訂船票與代訂機票": {
-      "agent": "",
+      "agent": "travel_agent",
       "ref": "10-澎湖行程推薦與澎湖租車與代訂船票與代訂機票.md",
       "format": "flex_general_card.py"
     },

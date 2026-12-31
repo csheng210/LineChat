@@ -51,6 +51,22 @@ class QueryInfoRequest(BaseModel):
     question: str = Field("", description="客人最新提問(抽取錨點: 重置舊日期/民宿、判定空房意圖)")
     fallback: bool = Field(False, description="True 時跳過 LLM 抽取, 只用規則式備援")
 
+
+class TravelConsultRequest(BaseModel):
+    prompt: str = Field(..., description="旅遊顧問提示詞(客人提問/對話摘要)")
+    chat_text: str = Field("", description="整段聊天紀錄(可選, 對話背景)")
+    question: str = Field("", description="客人最新提問(優先作分類錨點)")
+    dmid: int = Field(0, description="可選: 需求單編號 (計畫書/通知訊息的脈絡)")
+    line_user_id: str = Field("", description="LINE userId (dmid 未給時反查需求單: 計畫書/通知脈絡)")
+    fallback: bool = Field(False, description="True 跳過 LLM, 全程確定性路徑")
+
+class DemandBillAskRequest(BaseModel):
+    prompt: str = Field(..., description="第 8 類訂單/消費明細提問(客人提問/對話摘要)")
+    question: str = Field("", description="客人最新提問(路由錨點, 優先於 prompt)")
+    chat_text: str = Field("", description="整段聊天紀錄(可選)")
+    line_user_id: str = Field("", description="LINE userId (反查需求單取消費明細)")
+
+
 class OrderRawRequest(BaseModel):
     cpid: str = Field("1,2,105", description="公司編號, 可逗號串接; 空則用預設")
     dtfrom: str = Field(..., description="開始日期 YYYY-MM-DD")
@@ -224,6 +240,26 @@ def room_query_info(req: QueryInfoRequest):
     d = upenghu_lib.room_query_info_detail(req.prompt, req.chat_text,
                                            req.question, req.fallback)
     return d
+
+
+# ---- 旅遊顧問 (travel_agent: 計畫書/通知/型錄推薦/人工) ----
+@app.post("/api/travel/consult")
+def travel_consult(req: TravelConsultRequest):
+    d = upenghu_lib.travel_consult_detail(req.prompt, req.chat_text, req.question,
+                                          req.dmid, req.fallback,
+                                          line_user_id=req.line_user_id)
+    return {"report": d.get("reply", ""), "state": d.get("state", ""),
+            "category": d.get("category", ""), "mode": d.get("mode", ""),
+            "resolve": d.get("resolve", "")}
+
+
+# ---- 第 8 類訂單/消費明細 agent ----
+@app.post("/api/demand-bill/ask")
+def demand_bill_ask(req: DemandBillAskRequest):
+    d = upenghu_lib.demand_bill_ask_detail(req.question or req.prompt,
+                                           req.line_user_id, req.chat_text)
+    return {"report": d.get("reply", ""), "state": d.get("state", ""),
+            "route": d.get("route", ""), "dmid": d.get("dmid", 0)}
 
 
 # ---- Debug 開關: AI 自動回覆(LineChatEventHandle 執行期重載, 不用重啟) ----

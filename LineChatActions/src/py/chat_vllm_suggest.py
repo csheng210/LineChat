@@ -351,12 +351,16 @@ def collect_references(classification, rag_dir=DEFAULT_RAG_DIR, max_refs=3,
             if url:
                 prompt = build_agent_prompt(cat, pending_question, summary)
                 _aname = agent_name.lower()
-                # 結構化 agent(booking / query_info)需要整段對話(抽欄位+狀態判定), 且要結構欄位
-                is_structured = "booking" in _aname or "query_info" in _aname
+                # 結構化 agent(booking / query_info / demand_bill / travel)需要整段對話
+                # (抽欄位+狀態判定)+line_user_id, 且要結構欄位
+                is_structured = ("booking" in _aname or "query_info" in _aname
+                                 or "demand_bill" in _aname or "travel" in _aname)
                 if is_structured:
                     # query_info  additionally 帶最新提問(抽取錨點: 「有哪些民宿可選」
                     # 重置舊日期/民宿、空房意圖判定), booking 不需要。
-                    _q = pending_question if "query_info" in _aname else None
+                    _q = pending_question if ("query_info" in _aname
+                                               or "demand_bill" in _aname
+                                               or "travel" in _aname) else None
                     text, err, adata = call_agent_data(
                         url, prompt, timeout=agent_timeout, chat_text=chat_text,
                         question=_q, line_user_id=line_user_id)
