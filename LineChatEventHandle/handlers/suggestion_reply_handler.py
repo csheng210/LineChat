@@ -17,7 +17,7 @@ LINE 传送走 config.ALERT_LINE_PYTHON/ALERT_LINE_SCRIPT(send_line_app_message.
 先用 reply token 通知客人「超出 AI 回覆範圍, 轉為人工處理」(不受 DEBUG 開關限制),
 再通知管理者協助回覆(不受 ALERT_REPLY_SUGGEST_MGR 控制; 通道固定順序
 Telegram -> Gmail -> LINE, 補位通道只在前面通道失敗時接手)。
-每則事件在背景執行緒處理(LINE UI 操作數秒~数十秒, 不阻塞主迴圈);
+每則事件在背景執行緒處理(LINE UI 操作數秒~數十秒, 不阻塞主迴圈);
 同一事件內多位客人依序送出, 跨事件以鎖序列化(LINE 剪貼簿/焦點會互相搶)。
 """
 from __future__ import annotations
@@ -151,6 +151,38 @@ def _resolve_channel_token(hotelname: str) -> str:
     return str(config.LINE_CHANNEL_ACCESS_TOKEN or "").strip()
 
 
+_TRAVEL_STATE_LABEL = {
+    "1": "狀態1 寫旅遊計畫書",
+    "2": "狀態2 行前通知",
+    "3": "狀態3 行程推薦(recommend)",
+    "4": "狀態4 型錄(catalog)",
+    "5": "狀態5 人工處理",
+    "6": "狀態6 機票資訊",
+    "7": "狀態7 船票資訊",
+    "8": "狀態8 租車資訊",
+}
+
+
+def _travel_agent_line(sug: dict, top_cat: str) -> str:
+    """第 10 類 -> travel_agent 執行狀態列 (管理者通知用); 非第 10 類回空."""
+    if not str(top_cat or "").strip().startswith("10."):
+        return ""
+    for r in (sug.get("references") or []):
+        if not isinstance(r, dict):
+            continue
+        if str(r.get("agent") or "").strip() != "travel_agent":
+            continue
+        st = str(r.get("agent_state") or "").strip()
+        label = _TRAVEL_STATE_LABEL.get(st, "狀態 " + st if st else "")
+        if st == "3":
+            mode = str(r.get("mode") or "").strip()
+            if mode == "recommend":
+                label = "狀態3 行程推薦(recommend)"
+            elif mode == "catalog":
+                label = "狀態3 型錄(catalog)"
+        return "travel_agent: " + (label or "(無狀態資訊)")
+    return "travel_agent: (無 agent 狀態資訊)"
+
 def _meta_lines(sug: dict, header: str, notice_line: str = "") -> tuple:
     """meta 欄位(回覆建議之前): header/民宿/客戶/最新訊息/最高分類(+轉通知狀態)。"""
     hotel = str(sug.get("hotelname") or "").strip() or "?"
@@ -163,6 +195,9 @@ def _meta_lines(sug: dict, header: str, notice_line: str = "") -> tuple:
         top_line = "最高分類: (無分類)"
     lines = [header, f"民宿名稱: {hotel}", f"客戶名稱: {person}",
              f"客戶最新訊息: {content}", top_line]
+    travel_line = _travel_agent_line(sug, top_cat or "")
+    if travel_line:
+        lines.append(travel_line)
     if notice_line:
         lines.append(notice_line)
     return lines

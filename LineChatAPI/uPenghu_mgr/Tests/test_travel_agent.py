@@ -39,12 +39,13 @@ class TestConfig(unittest.TestCase):
     def test_load_and_validate(self):
         cfg = _cfg()
         ids = [c["id"] for c in cfg["categories"]]
-        self.assertEqual(ids, ["plan", "notice", "recommend", "catalog", "manual"])
+        self.assertEqual(ids, ["plan", "notice", "recommend", "catalog",
+                              "flight", "ferry", "rental", "manual"])
         self.assertEqual(cfg["default_category"], "manual")
         self.assertTrue(cfg["manual_reply"])
         self.assertTrue(cfg.get("need_dmid_reply"))
         self.assertIn("catalog_per_group", cfg["limits"])
-        for k in ("plan", "notice", "catalog", "recommend"):
+        for k in ("plan", "notice", "catalog", "recommend", "transport"):
             self.assertTrue(cfg["prompts"].get(k))
 
     def test_prompt_text_list_and_str(self):
@@ -61,6 +62,9 @@ class TestClassify(unittest.TestCase):
         self.assertEqual(ta.classify_by_keywords("行前通知怎麼寫", cfg), "notice")
         self.assertEqual(ta.classify_by_keywords("推薦套裝行程", cfg), "recommend")
         self.assertEqual(ta.classify_by_keywords("型錄給我看", cfg), "catalog")
+        self.assertEqual(ta.classify_by_keywords("幫我訂機票", cfg), "flight")
+        self.assertEqual(ta.classify_by_keywords("船班時刻", cfg), "ferry")
+        self.assertEqual(ta.classify_by_keywords("租機車一天多少錢", cfg), "rental")
         self.assertEqual(ta.classify_by_keywords("今天天氣如何", cfg), "manual")
 
     def test_llm_classify_valid(self):
@@ -92,8 +96,11 @@ class TestRoute(unittest.TestCase):
     def test_routes(self):
         self.assertEqual(ta.route_after_classify({"category": "plan"}), "plan")
         self.assertEqual(ta.route_after_classify({"category": "notice"}), "notice")
-        self.assertEqual(ta.route_after_classify({"category": "recommend"}), "catalog")
+        self.assertEqual(ta.route_after_classify({"category": "recommend"}), "recommend")
         self.assertEqual(ta.route_after_classify({"category": "catalog"}), "catalog")
+        self.assertEqual(ta.route_after_classify({"category": "flight"}), "transport")
+        self.assertEqual(ta.route_after_classify({"category": "ferry"}), "transport")
+        self.assertEqual(ta.route_after_classify({"category": "rental"}), "transport")
         self.assertEqual(ta.route_after_classify({"category": "manual"}), "manual")
         self.assertEqual(ta.route_after_classify({}), "manual")
 
@@ -166,8 +173,7 @@ class TestNodes(unittest.TestCase):
         with mock.patch.object(product_api, "fetch_all_products", return_value=_ROWS), \
              mock.patch.object(product_api, "fetch_price_table_for_cpid", return_value={}), \
              mock.patch.object(product_api, "fetch_price_table", return_value=[]):
-            state = ta.node_catalog({"mode": "catalog", "cfg": _cfg(),
-                                     "force_fallback": True})
+            state = ta.node_catalog({"cfg": _cfg(), "force_fallback": True})
         self.assertIn("海豚陽台二人房", state["reply"])
         self.assertIn("吉貝半日游", state["reply"])
 
@@ -222,10 +228,69 @@ class TestNodes(unittest.TestCase):
                "catalog_error": "", "attractions": []}
         with mock.patch.object(ta, "collect_travel_context", return_value=ctx), \
              mock.patch.object(ta, "build_llm", side_effect=RuntimeError("down")):
-            state = ta.node_catalog({"mode": "recommend", "question": "推薦行程",
-                                     "cfg": _cfg()})
+            state = ta.node_recommend({"question": "推薦行程", "cfg": _cfg()})
         self.assertIn("推薦摘要", state["reply"])
         self.assertIn("吉貝半日游", state["reply"])
+
+
+class TestTransportNode(unittest.TestCase):
+    """狀態6/7/8 機票/船票/租車: 知識檔 + LLM; 失敗 -> 分類轉人工話術."""
+
+    def test_no_note_falls_to_transport_reply(self):
+        with mock.patch.object(ta, "load_transport_note", return_value=""):
+            state = ta.node_transport_info({"category": "flight",
+                                             "question": "機票怎麼買", "cfg": _cfg()})
+        self.assertIn("店員", state["reply"])
+
+    def test_force_fallback_uses_reply(self):
+        with mock.patch.object(ta, "load_transport_note", return_value="知識檔內容"):
+            state = ta.node_transport_info({"category": "ferry", "question": "船班",
+                                             "cfg": _cfg(), "force_fallback": True})
+        self.assertIn("店員", state["reply"])
+
+    def test_llm_ok(self):
+        with mock.patch.object(ta, "load_transport_note", return_value="知識檔內容"), \
+             mock.patch.object(ta, "build_llm", return_value=_FakeLLM("機票回覆")):
+            state = ta.node_transport_info({"category": "flight",
+                                             "question": "機票怎麼買", "cfg": _cfg()})
+        self.assertEqual(state["reply"], "機票回覆")
+
+    def test_rental_listing_with_prices(self):
+        groups = {"交通": [{"PDID": 31, "PDName": "重型機車", "CPID": 1,
+                            "DepPDName": ""}]}
+        rows = [{"PriceName": "全年", "PriceNormalSpecial": 350}]
+        with mock.patch.object(product_api, "fetch_price_table", return_value=rows):
+            text = ta._rental_listing(groups, {"catalog_price_probe": 5})
+        self.assertIn("重型機車", text)
+        self.assertIn("350", text)
+
+    def test_rental_listing_demand(self):
+        dem = {"groups": {"交通": [{"pdname": "重型機車(3天)", "cpname": "某租車行"}]}}
+        with mock.patch.object(product_api, "fetch_demand_products", return_value=dem):
+            text = ta._rental_listing({"交通": []}, {}, dmid=52726)
+        self.assertIn("重型機車(3天)", text)
+        self.assertIn("52726", text)
+
+    def test_rental_node_uses_products(self):
+        dem = {"groups": {"交通": [{"pdname": "重型機車(3天)", "cpname": "某租車行"}]}}
+        with mock.patch.object(product_api, "fetch_all_products", return_value=[]), \
+             mock.patch.object(product_api, "group_products",
+                               return_value={"交通": []}), \
+             mock.patch.object(product_api, "fetch_demand_products", return_value=dem), \
+             mock.patch.object(ta, "load_transport_note", return_value="租車知識"), \
+             mock.patch.object(ta, "build_llm", return_value=_FakeLLM("租車回覆")):
+            state = ta.node_transport_info({"category": "rental",
+                                             "question": "租車怎麼租", "dmid": 52726,
+                                             "cfg": _cfg()})
+        self.assertEqual(state["reply"], "租車回覆")
+
+    def test_run_detail_flight_state(self):
+        with mock.patch.object(ta, "build_llm", side_effect=RuntimeError("down")), \
+             mock.patch.object(ta, "load_transport_note", return_value=""):
+            out = ta.run_detail("機票怎麼買", force_fallback=True)
+        self.assertEqual(out["category"], "flight")
+        self.assertEqual(out["state"], 6)
+        self.assertIn("店員", out["reply"])
 
 
 class TestDemandBlockDates(unittest.TestCase):
@@ -334,7 +399,7 @@ class TestRunDetail(unittest.TestCase):
         with mock.patch.object(ta, "build_llm", side_effect=RuntimeError("down")):
             out = ta.run_detail("我要退款", force_fallback=True)
         self.assertEqual(out["category"], "manual")
-        self.assertEqual(out["state"], 4)
+        self.assertEqual(out["state"], 5)
         self.assertTrue(out["reply"])
 
     def test_run_detail_catalog_end_to_end(self):
@@ -344,7 +409,7 @@ class TestRunDetail(unittest.TestCase):
              mock.patch.object(product_api, "fetch_price_table", return_value=[]):
             out = ta.run_detail("型錄給我看", force_fallback=True)
         self.assertEqual(out["category"], "catalog")
-        self.assertEqual(out["state"], 3)
+        self.assertEqual(out["state"], 4)
         self.assertEqual(out["mode"], "catalog")
         self.assertIn("海豚陽台二人房", out["reply"])
 

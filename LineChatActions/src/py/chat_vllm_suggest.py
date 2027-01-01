@@ -10,7 +10,7 @@
 流程:
   讀 question_class_rag/maps.json (分類->{agent, ref}): agent 為空讀 ref 文檔;
   agent 非空則呼叫該 agent service(URL)取得文字, 失敗時退回 ref 文檔。
-  -> 连同聊天紀錄與狀態一起問 vLLM -> 解析成 { reply, basis, caveat }
+  -> 連同聊天紀錄與狀態一起問 vLLM -> 解析成 { reply, basis, caveat }
 
 僅使用標準函式庫; 共用元件(vLLM 呼叫/重試階梯/切片/JSON 抽出)直接 import 分析腳本,
 避免兩處實作走樣。
@@ -322,7 +322,7 @@ def collect_references(classification, rag_dir=DEFAULT_RAG_DIR, max_refs=3,
     每個分類先決定來源:
       - agent 非空 -> 呼叫 agent service(URL 或由名稱解析)取得文字, origin="agent"。
       - agent 為空, 或 agent 呼叫/解析失敗 -> 退回讀 ref 文檔, origin="doc"。
-    取分數 >= min_score 的前 max_refs 類(全都不達標時至少保留最高的一类)。
+    取分數 >= min_score 的前 max_refs 類(全都不達標時至少保留最高的一類)。
     """
     rag, base_dir, maps = load_maps(rag_dir)
     items = [c for c in (classification or []) if isinstance(c, dict) and c.get("category")]
@@ -373,6 +373,9 @@ def collect_references(classification, rag_dir=DEFAULT_RAG_DIR, max_refs=3,
                         st = str(adata.get("state") or "").strip()
                         if st:
                             rec["agent_state"] = st
+                        if str(adata.get("mode") or "").strip():
+                            rec["mode"] = str(adata["mode"]).strip()
+                            # travel_agent: mode (recommend|catalog) 供管理者通知辨識
                         if isinstance(adata.get("order"), dict):
                             rec["order"] = adata["order"]
                         # 狀態3 訂房成功: booking 明細/訂金資訊/第二則文字(訂金卡片用)
@@ -390,6 +393,10 @@ def collect_references(classification, rag_dir=DEFAULT_RAG_DIR, max_refs=3,
                             # (算繪失敗/超限由 _build_flex 降級通用卡片)
                             rec["plan_card"] = adata["plan_card"]
                             rec["format"] = "flex_travel_plan_card.py"
+                        if isinstance(adata.get("notice_card"), dict):
+                            # 狀態2 行前通知: 最近一天結構化通知卡 -> 通知卡片
+                            rec["notice_card"] = adata["notice_card"]
+                            rec["format"] = "flex_travel_notice_card.py"
                         if isinstance(adata.get("rooms"), list):
                             rec["rooms"] = adata["rooms"]
                         if isinstance(adata.get("room_photos"), list):
@@ -599,7 +606,9 @@ def suggest_reply(chat_arg, *, classification=None, final_status=None,
     result["line_user_id"] = line_user_id or ""
     result["model"] = model
     result["references"] = [
-        {k: r.get(k) for k in ("category", "score", "origin", "agent", "format", "file", "chars", "note")}
+        {k: r.get(k) for k in ("category", "score", "origin", "agent",
+                                "agent_state", "mode", "format", "file",
+                                "chars", "note")}
         for r in refs
     ]
     result["reference_chars"] = sum(len(r.get("text") or "") for r in refs)

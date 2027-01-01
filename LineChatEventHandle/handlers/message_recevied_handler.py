@@ -148,7 +148,7 @@ def _augment_chat_with_pending(chat_path, person, pending):
         return orig, False
 
 
-# step0 貼圖短路: sticker_info 語意关键词。疑問/存疑優先判定(不短路, 進分類流程);
+# step0 貼圖短路: sticker_info 語意關鍵詞。疑問/存疑優先判定(不短路, 進分類流程);
 # 正向(感謝/讚美/道別等)才短路簡短回覆。
 _STICKER_QUESTION_MARKERS = ("疑問", "存疑", "疑惑", "問號", "不解", "困惑",
                              "質疑", "不確", "反問", "追問", "不悅", "不滿", "怒",
@@ -160,7 +160,7 @@ _STICKER_POSITIVE_MARKERS = ("感謝", "謝謝", "讚", "开心", "開心", "太
 
 
 def _msg_is_fresh(msg, max_age_minutes: int) -> bool:
-    """媒体列 date/time 距今是否在 max_age_minutes 内(解析失败 -> False)。"""
+    """媒體列 date/time 距今是否在 max_age_minutes 內(解析失敗 -> False)。"""
     try:
         d = str(msg.get("date") or "").strip().replace("/", "-")
         t = str(msg.get("time") or "").strip()
@@ -177,8 +177,8 @@ def _step0_sticker_simple_reply(chat_path, person):
     """step0: pending 為貼圖且語意單純正向 -> 回傳短路回覆文字; 否則 None。
 
     條件: 歷史檔最後一則訊息就是客人的媒體列(代表該列即 pending 本身,
-    sticker_info 已回填); 語意含疑問/存疑关键词 -> 不短路(進分類流程);
-    含正向关键词(感謝/讚美/道別等) -> 短路; 語意未回填或無法判斷 -> 不短路。
+    sticker_info 已回填); 語意含疑問/存疑關鍵詞 -> 不短路(進分類流程);
+    含正向關鍵詞(感謝/讚美/道別等) -> 短路; 語意未回填或無法判斷 -> 不短路。
     """
     try:
         data = json.loads(Path(chat_path).read_text(encoding="utf-8"))
@@ -195,8 +195,8 @@ def _step0_sticker_simple_reply(chat_path, person):
         if str(last.get("type") or "").strip() not in (
                 "sticker", "image", "video", "audio", "file"):
             return None
-        # 新鲜度守卫: 媒体列必须够新(预设 15 分钟内)才视为本次 pending 本身;
-        # 否则是旧贴图列(新 pending 未入档), 语意不可信 -> 不短路, 交给分类流程。
+        # 新鮮度守卫: 媒體列必須夠新(預設 15 分鐘內)才視為本次 pending 本身;
+        # 否則時是舊貼圖列(新 pending 未入檔), 語意不可信 -> 不短路, 交給分類流程。
         if not _msg_is_fresh(last, config.STICKER_STEP0_MAX_AGE_MINUTES):
             return None
         info = str(last.get("sticker_info") or "").strip()
@@ -340,7 +340,7 @@ def _query_info_force_reason(pending, chat_path, person) -> str:
     """回傳觸發第 2 類護欄的原因; 空字串代表不觸發。
 
     兩條路徑:
-    1) pending 含民宿名 + 空房/房間資訊关键字 -> 第 2 類(涵蓋選擇卡按鈕固定文字);
+    1) pending 含民宿名 + 空房/房間資訊關鍵詞 -> 第 2 類(涵蓋選擇卡按鈕固定文字);
     2) pending 是短民宿名, 且最近一則民宿方訊息在問「哪一家民宿」 -> 承接第 2 類。
     """
     s = str(pending or "").strip()
@@ -669,6 +669,9 @@ def _build_flex(refs, guest_name: str, pending: str = "", hotel: str = "",
     # 旅遊計畫書輪播卡: agent 的結構化計畫卡傳給 format(超限/結構不對回 None 降級)
     if fmt == "flex_travel_plan_card.py" and isinstance(r.get("plan_card"), dict):
         rkwargs["plan_card"] = r["plan_card"]
+    # 行前通知卡: agent 的結構化通知卡傳給 format(結構不對回 None 降級)
+    if fmt == "flex_travel_notice_card.py" and isinstance(r.get("notice_card"), dict):
+        rkwargs["notice_card"] = r["notice_card"]
     msg = formats.render(fmt, text, **rkwargs)
     # 專屬格式算繪失敗(例參考文檔段結構改了認不出來) -> 降級通用卡片, 不再退純文字。
     if not msg and fmt != "flex_general_card.py":
@@ -690,7 +693,7 @@ def _parse_pairs(value):
     content = 客人最新訊息(取事件 matches[].content, 同客人以最後一則為準);
     事件未帶 matches 時 content 為空字串(下游顯示 "(無)")。
     reply_token / user_id = 同客人的 LINE reply token 與 userId(透传给下游
-    SuggestionReplyHandler 直接回覆用; 無则空字串)。
+    SuggestionReplyHandler 直接回覆用; 無則空字串)。
     """
     v = _decode(value)
     if not v:
@@ -812,6 +815,8 @@ class MessageReceviedHandler(TopicHandler):
                 "booking": result.get("booking"),
                 "deposit": result.get("deposit"),
                 "report2": result.get("report2", ""),
+                # references: 給 suggestion_reply_handler 辨識 agent 狀態(第 10 類)
+                "references": refs,
                 "flex": _build_flex(refs, person, pending, hotel, result.get("reply", "")),
             })
             cats = ", ".join(str(c.get("category")) for c in classification) or "(無分類)"

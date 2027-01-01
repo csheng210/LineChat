@@ -26,7 +26,7 @@ from handlers import email_notify, manager_notify, telegram_notify  # noqa: E402
 
 SUG = {
     "hotelname": "藍海天晴", "name": "王小明",
-    "content": "你好, 想問 2/17 还有房吗?",
+    "content": "你好, 想問 2/17 還有房嗎?",
     "reply": "您好, 2/17 尚有空房, 歡迎線上訂。",
     "ok": True, "basis": [], "caveat": None,
     "chat_file": "藍海天晴-2027-02-16-王小明.json", "error": None,
@@ -45,7 +45,7 @@ class TestBuildLineMessage(unittest.TestCase):
             self.assertIn(s, msg)
         self.assertIn("民宿名稱: 藍海天晴", msg)
         self.assertIn("客戶名稱: 王小明", msg)
-        self.assertIn("客戶最新訊息: 你好, 想問 2/17 还有房吗?", msg)
+        self.assertIn("客戶最新訊息: 你好, 想問 2/17 還有房嗎?", msg)
         self.assertIn("建議回覆: 您好, 2/17 尚有空房, 歡迎線上訂。", msg)
 
     def test_empty_content_and_reply_fallbacks(self):
@@ -81,7 +81,61 @@ class TestBuildLineMessage(unittest.TestCase):
         self.assertIn("最高分類: (無分類)", msg)
 
 
+
+
+CAT10 = "10. 澎湖行程推薦與澎湖租車與代訂船票與代訂機票"
+
+class TestTravelAgentStateLine(unittest.TestCase):
+    """第 10 類 -> 管理者通知帶上 travel_agent 執行狀態."""
+
+    def _sug(self, ref):
+        return dict(SUG, classification=[{"category": CAT10, "score": 85}],
+                    references=[ref])
+
+    def test_state3_recommend(self):
+        sug = self._sug({"origin": "agent", "agent": "travel_agent",
+                         "agent_state": "3", "mode": "recommend"})
+        msg = build_line_message(sug)
+        self.assertIn("travel_agent: 狀態3 行程推薦(recommend)", msg)
+
+    def test_state3_catalog(self):
+        sug = self._sug({"origin": "agent", "agent": "travel_agent",
+                         "agent_state": "3", "mode": "catalog"})
+        self.assertIn("travel_agent: 狀態3 型錄(catalog)",
+                      build_line_message(sug))
+
+    def test_state1_2_4_5(self):
+        for st, label in (("1", "狀態1 寫旅遊計畫書"),
+                          ("2", "狀態2 行前通知"),
+                          ("4", "狀態4 型錄(catalog)"),
+                          ("5", "狀態5 人工處理"),
+                          ("6", "狀態6 機票資訊"),
+                          ("7", "狀態7 船票資訊"),
+                          ("8", "狀態8 租車資訊")):
+            sug = self._sug({"origin": "agent", "agent": "travel_agent",
+                             "agent_state": st})
+            self.assertIn("travel_agent: " + label, build_line_message(sug))
+
+    def test_state3_recommend_label(self):
+        sug = self._sug({"origin": "agent", "agent": "travel_agent",
+                         "agent_state": "3"})
+        self.assertIn("travel_agent: 狀態3 行程推薦(recommend)",
+                      build_line_message(sug))
+
+    def test_no_agent_state_info(self):
+        sug = self._sug({"origin": "agent", "agent": "travel_agent"})
+        self.assertIn("travel_agent: (無狀態資訊)", build_line_message(sug))
+        sug = self._sug({"origin": "agent", "agent": "room_booking_agent",
+                         "agent_state": "2"})
+        self.assertIn("travel_agent: (無 agent 狀態資訊)", build_line_message(sug))
+
+    def test_other_category_no_travel_line(self):
+        msg = build_line_message(SUG)  # 最高分類第 2 類
+        self.assertNotIn("travel_agent", msg)
+
 class TestBuildManualLineMessage(unittest.TestCase):
+
+
     """人工處理管理者訊息(build_manual_line_message)。"""
 
     def test_fields_and_notice_ok(self):

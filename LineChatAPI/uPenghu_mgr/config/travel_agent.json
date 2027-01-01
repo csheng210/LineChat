@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "_comment": "travel_agent 設定: categories=問題分類 (LLM 分類提示詞 + 關鍵字備援共用); prompts=各狀態撰寫指示 (字串或字串陣列); limits=prompt 体量上限. 改這個檔即可精煉, 不用改程式碼.",
+  "_comment": "travel_agent 設定: categories=問題分類 (LLM 分類提示詞 + 關鍵字備援共用); prompts=各狀態撰寫指示 (字串或字串陣列); limits=prompt 體量上限. 改這個檔即可精煉, 不用改程式碼.",
   "categories": [
     {
       "id": "plan",
@@ -73,21 +73,50 @@
         "有哪些房型",
         "項目"
       ],
-      "state": 3,
+      "state": 4,
       "mode": "catalog"
+    },
+    {
+      "id": "flight",
+      "name": "澎湖機票諮詢",
+      "description": "澎湖機票相關提問: 航線、航班、票價、怎麼買、代訂機票。例如「高雄到澎湖怎麼搭飛機」「機票多少錢」「幫我訂機票」。注意: 「有哪些行程/型錄/報價」仍歸 catalog。",
+      "keywords": ["機票", "航班", "機位", "航空公司", "飛機", "搭飛機"],
+      "state": 6
+    },
+    {
+      "id": "ferry",
+      "name": "澎湖船票諮詢",
+      "description": "澎湖船票相關提問: 航線、船班時刻、票價、碼頭、怎麼買、代訂船票。例如「布袋到吉貝搭幾點船」「船班時刻」「幫我訂船票」。注意: 「有哪些行程/型錄/報價」仍歸 catalog。",
+      "keywords": ["船票", "船班", "船期", "快艇", "搭船", "船時刻"],
+      "state": 7
+    },
+    {
+      "id": "rental",
+      "name": "澎湖租車諮詢",
+      "description": "澎湖租車資訊提問: 租車行、機車/電動車費率、證照、怎麼租、還車規則。例如「租機車一天多少錢」「租機車要什麼证照」「怎麼租車」。注意: 「有哪些租車產品/型錄/報價」仍歸 catalog。",
+      "keywords": ["租車", "機車", "電動車", "租金", "證照", "怎麼租", "租機車"],
+      "state": 8
     },
     {
       "id": "manual",
       "name": "人工處理",
       "description": "其他或無法歸類: 客訴、訂房修改/取消、退款、發票、或需要店員判斷的提問, 一律轉人工。",
       "keywords": [],
-      "state": 4
+      "state": 5
     }
   ],
   "default_category": "manual",
+  "transport_replies": {
+    "_comment": "狀態6/7/8 備援話術 (知識檔空/LLM 失敗時轉人工); 缺項回落 manual_reply.",
+    "flight": "機票代訂的部分需要由店員親自為您處理~ 我們會確認航班與票價, 盡快與您聯絡喔~ 謝謝",
+    "ferry": "船票代訂的部分需要由店員親自為您處理~ 我們會確認船班時刻, 盡快與您聯絡喔~ 謝謝",
+    "rental": "租車代訂的部分需要由店員親自為您處理~ 我們會確認車況與費率, 盡快與您聯絡喔~ 謝謝"
+  },
   "manual_reply": "這部分需要由店員親自為您處理~ 已通知店員, 會盡快與您聯絡喔~ 謝謝",
   "need_dmid_reply": "幫您規劃行程或寫行前通知之前, 需要先找到您的訂單~ 請提供訂單編號(#編號), 或告知入住日期與住宿的民宿名稱, 我們確認後馬上為您安排~ 謝謝",
   "limits": {
+    "transport_file_max_chars": 4000,
+    "transport_total_max_chars": 8000,
     "catalog_per_group": 20,
     "catalog_price_probe": 10,
     "desc_max_chars": 100,
@@ -101,9 +130,22 @@
       "photo_timeout_s": 6,
       "photo_workers": 4,
       "photo_max_items": 8
+    },
+    "notice": {
+      "_comment": "行前通知卡: depart_before_min=從民宿出發提前幾分鐘; arrive_before_min=活動前幾分鐘抵達集合地點; web_*=詳情頁抓取(集合地點說明/座標)逾時與平行數.",
+      "depart_before_min": 60,
+      "arrive_before_min": 30,
+      "web_timeout_s": 6,
+      "web_workers": 4
     }
   },
   "prompts": {
+    "transport": [
+      "你是澎湖民宿的旅遊顧問, 根據『知識文件』回答客人關於機票/船票/租車的問題。",
+      "只轉述知識文件與產品價目裡有的內容; 文件裡沒有的就明說, 不要編造時刻與價格。",
+      "客人要代訂/下訂時, 說明由店員協助處理, 不要自己承諾完成。",
+      "輸出 LINE 友善純文字, 簡短條列。"
+    ],
     "plan": [
       "你是澎湖民宿的旅遊顧問, 根據『背景資料』替客人寫一份旅遊計畫書。",
       "規則:",

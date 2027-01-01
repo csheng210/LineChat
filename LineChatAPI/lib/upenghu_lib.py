@@ -4,7 +4,7 @@
 main.py 只負責把它們接成 HTTP 端點 (委派到本模組的函式)。
 
 依賴方向: 本模組 -> uPenghu_mgr.agents / uPenghu_mgr.api_clients (探用延遲 import,
-避免在 web 層載入时就拉進整套 langchain)。
+避免在 web 層載入時就拉進整套 langchain)。
 """
 from __future__ import annotations
 
@@ -97,7 +97,8 @@ def room_query_info_detail(prompt: str, chat_text: str = "", question: str = "",
 def travel_consult_detail(prompt: str, chat_text: str = "", question: str = "",
                           dmid: int = 0, fallback: bool = False,
                           line_user_id: str = "") -> dict:
-    """旅遊顧問 agent 明細: {"state": 1~4, "category", "mode", "reply", "resolve"}。
+    """旅遊顧問 agent 明細: {"state": 1~4, "category", "mode", "reply", "resolve",
+    "plan_card", "notice_card"}。
 
     question 為分類錨點(空時用 prompt); chat_text 為整段聊天紀錄;
     dmid>0 時計畫書/通知訊息以該需求單商品為脈絡;

@@ -24,7 +24,7 @@ CLI 與測試一律用 `.venv\Scripts\python.exe`。
 ```
 .venv\Scripts\python.exe -m uPenghu_mgr.agents.travel_agent --question "..." [--dmid N] [--fallback] [--show-state]
   -> run_detail() -> build_graph().invoke(TravelState)
-     -> classify -> route -> plan/notice/catalog/manual -> END
+     -> classify -> route -> plan/notice/recommend/catalog/transport/manual -> END
 ```
 
 ## 2. 狀態機
@@ -34,14 +34,22 @@ START -> classify (狀態0: 問題分類)
     -> route_after_classify (確定性)
         plan      -> 狀態1 plan     寫旅遊計畫書
         notice    -> 狀態2 notice   寫行程通知訊息
-        recommend -> 狀態3 catalog (mode=recommend)  LLM 推薦
-        catalog   -> 狀態3 catalog (mode=catalog)    確定性型錄清單
-        manual    -> 狀態4 manual   固定轉人工文字
+        recommend -> 狀態3 recommend  LLM 推薦
+        catalog   -> 狀態4 catalog    確定性型錄清單
+        flight    -> 狀態6 transport  機票知識問答
+        ferry     -> 狀態7 transport  船票知識問答
+        rental    -> 狀態8 transport  租車知識問答(+產品價目)
+        manual    -> 狀態5 manual     固定轉人工文字
     -> END
 ```
 
-分類結果 → 狀態碼:`plan=1`、`notice=2`、`recommend/catalog=3`、`manual=4`。
-recommend 與 catalog 共用 catalog 節點,以 `mode` 旗標區分(方案A)。
+分類結果 → 狀態碼:`plan=1`、`notice=2`、`recommend=3`、`catalog=4`、
+`flight=6`、`ferry=7`、`rental=8`、`manual=5`。
+flight/ferry/rental 共用 `node_transport_info` 節點(知識檔 `config/transport/<id>.md`
++ LLM;知識檔空/LLM 失敗 -> `transport_replies.<id>` 分類轉人工話術);rental 另帶入
+交通組產品價目(有 dmid 再帶入旅客已租品項)。
+recommend 與 catalog 各自獨立節點(2027-01-01 拆分,原本共用 catalog 節點 + mode 旗標);
+`mode` 欄位保留作標識(recommend|catalog),供下游通知/日誌辨識。
 
 **dmid 前置解析**(run_detail 內, graph 執行前): 外來 dmid > 提問內 #編號 > line_user_id
 反查需求單(借用 `demand_bill_agent` 的 `resolve_demands` + `pick_candidate`,排除取消/作廢,
@@ -61,7 +69,7 @@ recommend 與 catalog 共用 catalog 節點,以 `mode` 旗標區分(方案A)。
 | cfg | travel_agent.json 內容(run_detail 載入帶入) |
 | force_fallback | True 跳過所有 LLM(確定性路徑) |
 | category | 分類結果: plan\|notice\|recommend\|catalog\|manual |
-| mode | 狀態3: catalog\|recommend |
+| mode | recommend\|catalog (狀態3/4 標識) |
 | reply | 各狀態產出的回覆文字 |
 | context | 抓到的背景資料(除錯用) |
 
@@ -93,13 +101,20 @@ recommend 與 catalog 共用 catalog 節點,以 `mode` 旗標區分(方案A)。
 - **狀態1 計畫書輪播卡(plan_card)**:有需求單商品時,`node_plan` 額外產出結構化
   `plan_card`(build_plan_card),文字 reply 不變;下游 `formats/flex_travel_plan_card.py`
   算繪左右滑動卡片(總覽 + 逐日 + 注意事項),超限/結構不對降級通用卡片。詳見 §6.1。
-- **狀態3 catalog(mode=catalog)**:`_catalog_listing()` 確定性清單:住宿三家以
+- **狀態2 行前通知卡(notice_card)**:有 dmid 時,`node_notice` 額外算出「離現在最近
+  的行程日」結構化 `notice_card`(build_notice_card),文字 reply 不變;下游
+  `formats/flex_travel_notice_card.py` 算繪單一 Flex 卡片,結構不對/無區塊降級通用卡片。詳見 §6.2。
+- **狀態3 recommend**:`prompts.recommend` 問模型(2~4 個推薦+理由);
+  失敗 -> `_recommend_fallback()` 各組前 3 筆列名。
+- **狀態4 catalog**:`_catalog_listing()` 確定性清單:住宿三家以
   `fetch_price_table_for_cpid` 批次補「每人起價」;其他組前 `catalog_price_probe` 筆逐項探價
   (6s 時限, 10 分鐘 cache),探不到只列名稱;每組上限 catalog_per_group 筆。
   `limits.catalog_llm_polish=true` 時才用 `prompts.catalog` 給模型排版(預設 false, 避免刪項)。
-- **狀態3 catalog(mode=recommend)**:`prompts.recommend` 問模型(2~4 個推薦+理由);
-  失敗 -> `_recommend_fallback()` 各組前 3 筆列名。
-- **狀態4 manual**:固定文字 `manual_reply`(不调模型)。
+- **狀態6/7/8 flight/ferry/rental**:`load_transport_note()` 讀 `config/transport/<id>.md`
+  (骨架檔, 店員自行精煉; TRAVEL_TRANSPORT_DIR 可覆寫目錄) + `prompts.transport` 問模型;
+  知識檔空/LLM 失敗 -> `transport_replies` 分類話術轉人工。rental 另附 `_rental_listing()`
+  交通組產品價目(探價 fail-soft)與旅客已租品項。
+- **狀態5 manual**:固定文字 `manual_reply`(不调模型)。
 
 ### 6.1 plan_card 計畫書輪播卡(狀態1 專用)
 
@@ -143,6 +158,37 @@ notes{checkin,checkout,lines}。
 
 金額紀律:所有價格由 api 層確定性算好/轉述,提示詞明令「只轉述不重算」。
 
+### 6.2 notice_card 行前通知卡(狀態2 專用)
+
+`build_notice_card(ctx, ncfg, *, today=None, now_hm="")` 回傳
+`{dmid, day, date, title:"D{n} m/d", blocks:[...]}`:
+
+1. **最近行程日 `_nearest_notice_day(demand)`**:從 行程+接送 產品建
+   `{date: [(group, item)]}`(跳過優惠/無日期),取 >= 今天的最近一天;
+   日期==今天時只留時間 >= 現在時刻的項目(無時間者保留),全空往後顺延;
+   全部已過 -> 空卡(下游降級純文字)。天數提示 `notice_day_hint(question)`
+   (優先序: 明確日期 > 明天/後天 > D{n}):問句含「6/6」「6月6日」「6-6」->
+   抓行程中該月/日那天(找不到回落最近一天);「明天/明日」-> offset=1、
+   「後天」-> offset=2、「D{n}」-> 取 >= 今天的第 n 個有項目日
+   (offset/day_num/md 時不做當日時刻過濾);預設無提示=最近一天。
+   電話/訂單編號等長數字不會誤抓(前後需無數字與分隔符)。
+2. **區塊 blocks**:接送項目 ->「接 6/5 12:00 馬公機場 》 藍海天晴」+ 說明取自
+   `uPenghu_mgr/reference/接送說明.md`(接機/送機/接船/送船四節,`_transfer_note_key`
+   依 ExtendValue 起訖地判斷 機/船);位置列 = 民宿位置(reference 05 地址+地圖)。
+   活動項目 ->「6/5 15:00 海洋牧場含半潛艇 (和慶)」+ `_depart_note()` 固定模板
+   (民宿出發提前 N 分鐘 + 活動前 M 分鐘抵達集合地點,`limits.notice.`
+   `depart_before_min` 預設 60 / `arrive_before_min` 預設 30)。
+3. **網頁填補 `_notice_fill_web()`**:活動項目(pdid>0)平行抓官網
+   `fetch_page_photos_and_place_id` -> 集合地點說明(`place_text`)+ 導航座標式
+   map_url;fail-soft,失敗只省略位置列/按鈕。
+
+卡片結構(notice_card):dmid/day/date/title/blocks[{kind,item,note,place_label,
+place_text,map_url?}]。
+
+下遊接線:`collect_references` 見 adata.notice_card -> rec["format"]
+="flex_travel_notice_card.py" + rec["notice_card"];`_build_flex` 傳給 format;
+render 失敗/超限 -> 通用卡片(文字 reply 永遠保留)。
+
 ## 7. 後備與 fail-soft 鏈
 
 1. 分類 LLM 失敗 -> 關鍵字備援。
@@ -184,5 +230,6 @@ TestPlanCard(骨架總覽/逐日/折價過濾/天數上限、照片隨機與 fai
   分支帶 chat_text/question/line_user_id;端點 /api/travel/consult;第二回維持 vLLM 潤飾。
 - 精煉分類與文風:只改 `config/travel_agent.json`。
 - 景點知識:丢 .md/.txt 進 `config/attractions/` 即生效(環境變數 TRAVEL_ATTRACTIONS_DIR 可改目錄)。
-- ~~Flex 卡片輸出~~ 狀態1 已完成:plan_card -> flex_travel_plan_card.py 輪播卡;
-  狀態2 通知訊息等其他狀態仍為 LINE 友善純文字(往後有需要再結構化)。
+- ~~Flex 卡片輸出~~ 狀態1/2 已完成:plan_card -> flex_travel_plan_card.py 輪播卡;
+  notice_card -> flex_travel_notice_card.py 行前通知卡;狀態3/4 等其他狀態
+  仍為 LINE 友善純文字(往後有需要再結構化)。
