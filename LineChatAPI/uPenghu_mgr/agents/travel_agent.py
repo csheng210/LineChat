@@ -32,7 +32,7 @@ import json
 import os
 import re
 import sys
-from datetime import date as _date
+from datetime import date as _date, timedelta as _timedelta
 from pathlib import Path
 from typing import TypedDict
 
@@ -58,6 +58,13 @@ _DEFAULT_NOTICE_PROMPT = ("你是澎湖民宿的客服助理, 根據背景資料
 _DEFAULT_CATALOG_PROMPT = "把型錄清單整理成選單訊息; 不增刪項目、不改價格; 繁體中文純文字。"
 _DEFAULT_RECOMMEND_PROMPT = ("根據背景資料與客人提問推薦 2~4 個行程/套裝/加購, 各附一句理由; "
                              "只用資料中有的項目; 繁體中文純文字。")
+_DEFAULT_PLAN_CARD_SUMMARY = (
+    "你是澎湖民宿的旅遊顧問助理, 根據『背景資料』與『行程卡片骨架』替計畫書卡片寫內容。\n"
+    "只輸出一個 JSON 物件, 不要其他文字:\n"
+    '{"intro": "開頭問候與總覽(40字以内)", '
+    '"notes": ["入住須知重點(15字以内, 3~5項)"]}\n'
+    "規則: notes 以『入住須知全文』為準摘錄進退房/早餐/人數等重點; "
+    "只用資料中有的事實, 嚴禁捏造; 親切簡短, 不用 markdown; 全文繁體中文。")
 
 
 class TravelState(TypedDict, total=False):
@@ -73,6 +80,7 @@ class TravelState(TypedDict, total=False):
     mode: str            # 狀態3: catalog|recommend
     reply: str           # 各狀態產出的回覆文字
     context: dict        # 狀態抓到的背景資料 (除錯用)
+    plan_card: dict      # 狀態1 計畫書輪播卡結構 (build_plan_card; 無 -> 無此鍵)
 
 
 # ---------- 設定載入 ----------
@@ -538,6 +546,368 @@ def _catalog_listing(groups: dict, limits: dict) -> str:
     return "\n".join(lines)
 
 
+# ---------- 狀態1: 計畫書輪播卡 (plan_card -> formats/flex_travel_plan_card.py) ----------
+
+_REPO_ROOT = Path(__file__).resolve().parents[3]
+_REF07_GLOB = "LineChatActions/question_class_rag/reference/07-*.md"
+_PLAN_DEFAULT_CHECKIN = "15:00"
+_PLAN_DEFAULT_CHECKOUT = "11:00"
+_PLAN_DISCOUNT_MARK = "優惠"
+_PLAN_NOTE_KEYS = ("入住", "退房", "check in", "check out", "早餐",
+                   "人數", "寵物", "吸煙", "備品", "飲水")
+
+
+def _time_key(s):
+    """'8:00'/'08:00' -> (8, 0); 空/非法 -> (999, 999) (排最後)."""
+    m = re.match(r"^(\d{1,2}):(\d{2})", str(s or ""))
+    if not m:
+        return (999, 999)
+    return (int(m.group(1)), int(m.group(2)))
+
+
+def _md(d10) -> str:
+    """'2027-06-05' -> '6/5'; 不合法 -> ''."""
+    try:
+        d = _date.fromisoformat(str(d10))
+    except (TypeError, ValueError):
+        return ""
+    return "{}/{}".format(d.month, d.day)
+
+
+def _hhmm(v, default: str) -> str:
+    """進/退房時間文字 -> 'HH:MM' (含 AM/PM 換算); 認不出 -> default."""
+    s = str(v or "").strip().upper()
+    m = re.search(r"(PM)?\s*(\d{1,2}):(\d{2})", s)
+    if not m:
+        return default
+    hh, mm, pm = int(m.group(2)), int(m.group(3)), m.group(1)
+    if pm and hh < 12:
+        hh += 12
+    return "{:0>2}:{:0>2}".format(hh % 24, mm)
+
+
+def _is_discount_item(it: dict) -> bool:
+    """折價/加購列(例 續住優惠(每間), Price<0)不進行程卡."""
+    if _PLAN_DISCOUNT_MARK in str(it.get("pdname") or ""):
+        return True
+    try:
+        return float(it.get("price")) < 0
+    except (TypeError, ValueError):
+        return False
+
+
+def _transfer_short(it: dict) -> str:
+    """接送列 ExtendValue(JSON) -> '接 馬公機場 > 藍海天晴'; 解析失敗 -> ''."""
+    ev = str(it.get("extend_value") or "").strip()
+    if not ev.startswith("{"):
+        return ""
+    try:
+        d = json.loads(ev)
+    except (ValueError, TypeError):
+        return ""
+    typ = str((d.get("ShuttleType") or {}).get("Name") or "").strip()
+    sp = str((d.get("StartPlace") or {}).get("Name") or "").strip()
+    ep = str((d.get("EndPlace") or {}).get("Name") or "").strip()
+    if typ and sp and ep:
+        return "{} {} > {}".format(typ, sp, ep)
+    return ""
+
+
+def _transfer_line(it: dict) -> str:
+    """接送列 -> '6/5 12:00 接 馬公機場 > 藍海天晴'; 無 JSON 退回品名+時間."""
+    seg = "{} {}".format(_md(str(it.get("bk_date") or "")),
+                         str(it.get("start_time") or "")).strip()
+    nm = _transfer_short(it) or str(it.get("pdname") or "").strip()
+    return "{} {}".format(seg, nm).strip()
+
+
+def _plan_notes_fulltext() -> str:
+    """reference 07 入住須知全文 (LLM 摘錄與備援摘錄共用); 無檔 -> ''."""
+    try:
+        files = sorted(_REPO_ROOT.glob(_REF07_GLOB))
+        if not files:
+            return ""
+        return files[0].read_text(encoding="utf-8-sig")
+    except OSError:
+        return ""
+
+
+def _plan_notes_excerpt(limit: int = 6) -> list:
+    """reference 07 -> 注意事項摘錄列 (進退房/早餐/人數/寵物/吸煙/備品...); 無檔 -> []."""
+    text = _plan_notes_fulltext()
+    if not text:
+        return []
+    out, seen = [], set()
+    for ln in text.splitlines():
+        s = ln.strip().lstrip("#").strip()
+        s = re.sub(r"^\d+[\.、\)]\s*", "", s)
+        if not s or s in seen or len(s) > 60:
+            continue
+        low = s.lower()
+        if any(k in low for k in _PLAN_NOTE_KEYS):
+            seen.add(s)
+            out.append(s)
+        if len(out) >= limit:
+            break
+    return out
+
+
+def _plan_card_skeleton(ctx: dict, pcfg: dict) -> dict | None:
+    """需求單商品 -> 計畫卡確定性骨架 (總覽 + 逐日項目); 無需求單/天數上限外 -> None.
+
+    總覽: 住宿(入住/退房+時間) / 接送(接、送+起訖點) / 交通(品項+使用期間,
+    租車 ExtendValue=天數); 逐日: 行程+接送 依 BKDate 排進 Dn (折價列不進)。
+    """
+    demand = ctx.get("demand")
+    if not isinstance(demand, dict):
+        return None
+    info = demand.get("demand_info") or {}
+    groups = demand.get("groups") or {}
+    tstart = str(info.get("travel_start") or "")
+    tend = str(info.get("travel_end") or "") or tstart
+    if not tstart:
+        dates = [str(it.get("bk_date")) for g in groups.values() for it in (g or [])
+                 if isinstance(it, dict) and str(it.get("bk_date") or "")]
+        if not dates:
+            return None
+        tstart = min(dates)
+        tend = max(dates) if max(dates) > tstart else tstart
+    try:
+        d0 = _date.fromisoformat(tstart)
+        d1 = _date.fromisoformat(tend)
+    except (TypeError, ValueError):
+        return None
+    if d1 < d0:
+        d1 = d0
+    n_days = (d1 - d0).days + 1
+    max_days = int(pcfg.get("max_days", 10) or 10)
+    if n_days > max_days:
+        return None
+
+    # 住宿: 同房型去重 (列=每晚); 進退房時間取官網型錄, 預設 15:00/11:00
+    checkin_t = checkout_t = ""
+    stay_map: dict = {}
+    for it in groups.get("住宿") or []:
+        if not isinstance(it, dict):
+            continue
+        wc = it.get("web_catalog") or {}
+        if wc.get("ok"):
+            checkin_t = _hhmm(wc.get("checkin"), "") or checkin_t
+            checkout_t = _hhmm(wc.get("checkout"), "") or checkout_t
+        key = (str(it.get("pdname") or ""), str(it.get("cpname") or ""))
+        bk = str(it.get("bk_date") or "")
+        e = stay_map.setdefault(key, {"first": "9999-99-99", "nights": 0})
+        if bk and bk < e["first"]:
+            e["first"] = bk
+        e["nights"] += 1
+    checkin_t = checkin_t or _PLAN_DEFAULT_CHECKIN
+    checkout_t = checkout_t or _PLAN_DEFAULT_CHECKOUT
+    stay_lines = []
+    for (nm, hotel), e in sorted(stay_map.items(), key=lambda kv: kv[1]["first"]):
+        place = " · ".join(x for x in (hotel, nm) if x) or "住宿"
+        seg = "{} {} 入住 {}".format(_md(e["first"]), checkin_t, place)
+        if e["nights"] > 1:
+            seg += " ({} 晚)".format(e["nights"])
+        stay_lines.append(seg)
+    if stay_map or tstart:
+        stay_lines.append("{} {} 退房".format(_md(tend), checkout_t))
+
+    # 接送: 日期時間 + 接/送起訖點 (ExtendValue JSON)
+    transfer_lines = []
+    for it in sorted(groups.get("接送") or [],
+                     key=lambda x: (str(x.get("bk_date") or ""),
+                                    str(x.get("start_time") or ""))):
+        if isinstance(it, dict) and not _is_discount_item(it):
+            transfer_lines.append(_transfer_line(it))
+
+    # 交通: 品項 + 使用期間 (租車 ExtendValue=天數; 起日=BKDate)
+    transport_lines = []
+    for it in groups.get("交通") or []:
+        if not isinstance(it, dict) or _is_discount_item(it):
+            continue
+        nm = str(it.get("pdname") or "").strip()
+        if not nm:
+            continue
+        try:
+            days = int(float(str(it.get("extend_value") or "").strip()))
+        except ValueError:
+            days = 1
+        days = days if days > 0 else 1
+        bk = str(it.get("bk_date") or "")
+        seg = nm
+        if bk:
+            try:
+                b0 = _date.fromisoformat(bk)
+                b1 = b0 + _timedelta(days=days - 1)
+                seg = ("{}~{} {}".format(_md(b0), _md(b1), nm) if b1 > b0
+                       else "{} {}".format(_md(b0), nm))
+            except (TypeError, ValueError):
+                seg = "{} {}".format(_md(bk), nm)
+        cnt = 0
+        try:
+            cnt = int(it.get("confirm_count") or 0)
+        except (TypeError, ValueError):
+            cnt = 0
+        if cnt > 1:
+            seg += " x{}".format(cnt)
+        transport_lines.append(seg)
+
+    # 逐日: 行程+接送 依 BKDate 排進 Dn; 折價列不進; 接送顯示起訖點
+    day_items: dict = {}
+    for g in ("行程", "接送"):
+        for it in groups.get(g) or []:
+            if not isinstance(it, dict) or _is_discount_item(it):
+                continue
+            n = _day_index(str(it.get("bk_date") or ""), tstart)
+            if n < 1 or n > n_days:
+                continue
+            nm = str(it.get("pdname") or "")
+            pv = str(it.get("cpname") or "")
+            if g == "接送":
+                short = _transfer_short(it)
+                if short:
+                    nm, pv = short, ""
+            day_items.setdefault(n, []).append({
+                "time": str(it.get("start_time") or ""),
+                "name": nm, "provider": pv,
+                "pdid": int(it.get("pdid") or 0)})
+    days = []
+    for n in range(1, n_days + 1):
+        items = sorted(day_items.get(n) or [],
+                       key=lambda x: (_time_key(x["time"]), x["name"]))
+        days.append({"day": n, "date": (d0 + _timedelta(days=n - 1)).isoformat(),
+                     "items": items})
+
+    return {"dmid": int(demand.get("dmid") or 0),
+            "contact": str(info.get("contact") or ""),
+            "travel_start": tstart, "travel_end": str(tend),
+            "nights": (d1 - d0).days, "days_count": n_days,
+            "intro": "",
+            "overview": {"stay": stay_lines, "transfers": transfer_lines,
+                         "transport": transport_lines},
+            "days": days,
+            "notes": {"checkin": checkin_t, "checkout": checkout_t, "lines": []}}
+
+
+def _plan_fill_photos(card: dict, pcfg: dict) -> None:
+    """行程項目逐一抓詳情頁: 照片最多9張(九宮格) + 商品頁url + 座標/place_id -> map_url.
+
+    平行(photo_workers)/上限(photo_max_items)/fail-soft: 單項失敗不擋卡片,
+    無照片/無 place_id 的項目 respective 欄位留空.
+    """
+    from concurrent.futures import ThreadPoolExecutor
+
+    from ..agent_tools import room_gallery_tools
+    targets = [it for d in card.get("days") or [] for it in d.get("items") or []
+               if int(it.get("pdid") or 0) > 0]
+    targets = targets[:int(pcfg.get("photo_max_items", 8) or 8)]
+    if not targets:
+        return
+    timeout = float(pcfg.get("photo_timeout_s", 6) or 6)
+    workers = max(1, int(pcfg.get("photo_workers", 4) or 4))
+
+    def _one(it):
+        pdid = int(it["pdid"])
+        url = "{}/product/item/?pdid={}".format(room_gallery_tools.BASE_URL, pdid)
+        it["url"] = url  # 商品頁: 項目文字/照片點擊連結
+        try:
+            photos, place_id, coords, meet_desc = \
+                room_gallery_tools.fetch_page_photos_and_place_id(url, timeout=timeout)
+            if meet_desc:
+                it["desc"] = meet_desc
+            lat, lng = coords or (0.0, 0.0)
+            if lat or lng:
+                # 座標式 query: Maps app/網頁都穩定落到 pin; place_id 式在 app 內
+                # 有時只開 app 首頁(2027-01-01 實測), 故座標優先.
+                it["map_url"] = ("https://www.google.com/maps/search/"
+                                 "?api=1&query={},{}".format(lat, lng))
+            elif place_id:
+                it["map_url"] = ("https://www.google.com/maps/search/"
+                                 "?api=1&query_place_id=" + place_id)
+            if photos:
+                return photos[:9]  # 九宮格上限 9 張, 多餘省略
+        except Exception as exc:  # noqa: BLE001 - 單一照片失敗不擋卡片
+            print("[travel_agent] 計畫卡照片抓取失敗 pdid={}: {}".format(pdid, exc),
+                  file=sys.stderr)
+        return []
+
+    with ThreadPoolExecutor(max_workers=workers) as ex:
+        for it, phs in zip(targets, ex.map(_one, targets)):
+            if phs:
+                it["photos"] = phs
+
+
+def _plan_json_parse(raw) -> dict | None:
+    """LLM 輸出 -> 第一個 JSON 物件; 無 -> None."""
+    s, e = str(raw or "").find("{"), str(raw or "").rfind("}")
+    if s < 0 or e <= s:
+        return None
+    try:
+        data = json.loads(str(raw)[s:e + 1])
+    except (ValueError, TypeError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _plan_fill_deterministic(card: dict) -> None:
+    """確定性填補: intro/notes=reference 07 摘錄."""
+    n = int(card.get("days_count") or 0)
+    nights = int(card.get("nights") or 0)
+    who = str(card.get("contact") or "").strip()
+    head = "{} 您好, ".format(who) if who else ""
+    card["intro"] = "{}共 {} 天 {} 夜, 行程如下 (可再調整)".format(head, n, nights)
+    card["notes"]["lines"] = _plan_notes_excerpt()
+
+
+def _plan_fill_llm(card: dict, ctx: dict, cfg: dict, limits: dict) -> None:
+    """vLLM 產 intro/注意事項 (JSON); 成功欄位覆蓋確定性填補, 失敗不擋."""
+    compact = json.dumps({
+        "days": [{"day": d["day"], "date": d["date"],
+                  "items": [{"time": i["time"], "name": i["name"],
+                             "provider": i["provider"]} for i in d["items"]]}
+                 for d in card.get("days") or []],
+    }, ensure_ascii=False)
+    user = _context_block(ctx, limits)
+    user += "\n\n== 行程卡片骨架 (逐日已排項目) ==\n" + compact
+    ref07 = _plan_notes_fulltext()
+    if ref07:
+        user += "\n\n== 入住須知全文 (注意事項摘錄用) ==\n" + ref07[:3000]
+    system = _prompt_text(cfg, "plan_card_summary", _DEFAULT_PLAN_CARD_SUMMARY)
+    data = _plan_json_parse(_llm_compose(system, user))
+    if not data:
+        return
+    intro = str(data.get("intro") or "").strip()
+    if intro:
+        card["intro"] = intro[:200]
+    notes = data.get("notes")
+    if isinstance(notes, list):
+        lines = [str(x).strip() for x in notes if str(x or "").strip()][:6]
+        if lines:
+            card["notes"]["lines"] = lines
+
+
+def build_plan_card(ctx: dict, cfg: dict, *, force_fallback: bool = False) -> dict | None:
+    """狀態1 計畫書輪播卡: 確定性骨架 + 照片 + LLM 潤飾 (vLLM 主路徑/確定性備援).
+
+    無需求單商品/天數超過 limits.plan_card.max_days -> None (呼叫端降級文字計畫書)。
+    """
+    cfg = cfg or load_travel_config()
+    limits = cfg.get("limits") or {}
+    pcfg = limits.get("plan_card") or {}
+    card = _plan_card_skeleton(ctx, pcfg)
+    if card is None:
+        return None
+    _plan_fill_photos(card, pcfg)
+    _plan_fill_deterministic(card)
+    if pcfg.get("llm_summary", True) and not force_fallback:
+        try:
+            _plan_fill_llm(card, ctx, cfg, limits)
+        except Exception as exc:  # noqa: BLE001 - LLM 失敗用確定性填補
+            print("[travel_agent] 計畫卡 LLM 失敗, 用確定性填補: {}".format(exc),
+                  file=sys.stderr)
+    return card
+
+
 # ---------- 狀態1/2: 計畫書 / 通知訊息 ----------
 
 def _system_outline(ctx: dict, limits: dict, *, title: str) -> str:
@@ -576,9 +946,20 @@ def _compose_state(state: TravelState, *, prompt_key: str, default_prompt: str,
 
 
 def node_plan(state: TravelState) -> dict:
-    """狀態1: 寫旅遊計畫書 (dmid 需求單商品 / 型錄摘要 + 景點 -> LLM 組文)."""
-    return _compose_state(state, prompt_key="plan", default_prompt=_DEFAULT_PLAN_PROMPT,
-                          outline_title="旅遊計畫 (系統整理)")
+    """狀態1: 寫旅遊計畫書 (dmid 需求單商品 / 型錄摘要 + 景點 -> LLM 組文) + 計畫卡."""
+    state = _compose_state(state, prompt_key="plan", default_prompt=_DEFAULT_PLAN_PROMPT,
+                           outline_title="旅遊計畫 (系統整理)")
+    ctx = state.get("context") or {}
+    if ctx.get("demand") and int(state.get("dmid") or 0) > 0:
+        try:
+            card = build_plan_card(ctx, state.get("cfg") or load_travel_config(),
+                                   force_fallback=bool(state.get("force_fallback")))
+            if card:
+                state["plan_card"] = card
+        except Exception as exc:  # noqa: BLE001 - 卡片失敗不擋文字計畫書
+            print("[travel_agent] 計畫卡產生失敗, 降級文字計畫書: {}".format(exc),
+                  file=sys.stderr)
+    return state
 
 
 def node_notice(state: TravelState) -> dict:
@@ -683,7 +1064,8 @@ def run_detail(question: str, *, chat_text: str = "", dmid: int = 0,
     """執行旅遊顧問狀態機, 回傳:
 
     {"state": 狀態碼(1~4), "category": 分類id, "mode": "catalog|recommend",
-     "reply": 回覆文字, "resolve": dmid 解析來源}
+     "reply": 回覆文字, "resolve": dmid 解析來源,
+     "plan_card": 狀態1 且有需求單時的計畫書輪播卡 dict (其餘 None)}
 
     state: 1=計畫書 2=通知訊息 3=型錄/推薦 4=人工。
     question 為空時以 chat_text 代用; force_fallback=True 全程確定性路徑。
@@ -715,7 +1097,7 @@ def run_detail(question: str, *, chat_text: str = "", dmid: int = 0,
         reply = str(cfg.get("manual_reply") or _DEFAULT_MANUAL_REPLY)
     return {"state": _STATE_BY_CATEGORY.get(category, 4), "category": category,
             "mode": str(result.get("mode") or ""), "resolve": resolve_info,
-            "reply": reply}
+            "reply": reply, "plan_card": result.get("plan_card")}
 
 
 def run(question: str, *, chat_text: str = "", dmid: int = 0,

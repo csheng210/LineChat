@@ -748,6 +748,44 @@ class TestBuildFlexBookingConfirm(unittest.TestCase):
         self.assertEqual([b["action"]["label"] for b in buttons], ["確認訂單", "我在想想"])
 
 
+class TestBuildFlexTravelPlanCard(unittest.TestCase):
+    """_build_flex: travel_agent 狀態1 的 plan_card ref -> 計畫書輪播卡片。"""
+
+    def _card(self):
+        return {"dmid": 52726, "days_count": 2, "contact": "陳建聖b",
+                "travel_start": "2027-06-05", "travel_end": "2027-06-06",
+                "intro": "共 2 天 1 夜",
+                "overview": {"stay": ["6/5 15:00 入住 藍海天晴"], "transfers": [],
+                             "transport": []},
+                "days": [{"day": 1, "date": "2027-06-05", "summary": "海洋牧場",
+                          "items": [{"time": "15:00", "name": "海洋牧場含半潛艇",
+                                     "provider": "和慶", "pdid": 436}]},
+                         {"day": 2, "date": "2027-06-06", "summary": "",
+                          "items": []}],
+                "notes": {"checkin": "15:00", "checkout": "11:00",
+                          "lines": ["早餐 7~9 點"]}}
+
+    def test_plan_card_rendered_as_carousel(self):
+        refs = [{"category": "10. 澎湖行程推薦與澎湖租車與代訂船票與代訂機票",
+                 "origin": "agent", "format": "flex_travel_plan_card.py",
+                 "agent_state": "1", "text": "計畫書文字版",
+                 "plan_card": self._card()}]
+        msg = mrh._build_flex(refs, "陳建聖b", pending="幫我規劃两天一夜",
+                              hotel="澎湖民宿藍海天晴", reply="計畫書文字版")
+        self.assertIsNotNone(msg)
+        self.assertEqual(msg["type"], "flex")
+        self.assertEqual(msg["contents"]["type"], "carousel")
+        self.assertEqual(len(msg["contents"]["contents"]), 4)  # 總覽+2天+注意事項
+
+    def test_missing_plan_card_degrades_to_general(self):
+        refs = [{"category": "10. 澎湖行程推薦與澎湖租車與代訂船票與代訂機票",
+                 "origin": "agent", "format": "flex_travel_plan_card.py",
+                 "agent_state": "1", "text": "計畫書文字版"}]
+        msg = mrh._build_flex(refs, "陳建聖b", reply="計畫書文字版")
+        self.assertIsNotNone(msg)
+        self.assertEqual(msg["contents"]["type"], "bubble")
+
+
 class TestBookingDeferOverride(unittest.TestCase):
     """狀態4(defer): 建議回覆直接用 agent 定稿文字, 不被第二回模型改寫。"""
 

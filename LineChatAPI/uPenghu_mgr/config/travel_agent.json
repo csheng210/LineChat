@@ -93,7 +93,15 @@
     "desc_max_chars": 100,
     "attraction_file_max_chars": 4000,
     "attraction_total_max_chars": 8000,
-    "catalog_llm_polish": false
+    "catalog_llm_polish": false,
+    "plan_card": {
+      "_comment": "計畫書輪播卡: max_days=天數上限(卡片數=天數+2, LINE carousel 12 上限留餘裕); llm_summary=摘要走 vLLM(false=確定性條列); photo_*=產品詳情頁照片(隨機一張, fail-soft).",
+      "max_days": 10,
+      "llm_summary": true,
+      "photo_timeout_s": 6,
+      "photo_workers": 4,
+      "photo_max_items": 8
+    }
   },
   "prompts": {
     "plan": [
@@ -124,6 +132,12 @@
       "你是澎湖民宿的櫃檯助理, 把『型錄清單』整理成給客人看的選單訊息。",
       "規則: 只重新排版與補一句導讀, 不增刪項目、不改價格、不捏造。",
       "全文使用繁體中文, 勿摻簡體字; 繁體中文純文字, LINE 友善。"
+    ],
+    "plan_card_summary": [
+      "你是澎湖民宿的旅遊顧問助理, 根據『背景資料』與『行程卡片骨架』替計畫書卡片寫內容.",
+      "只輸出一個 JSON 物件, 不要其他文字:",
+      "{\"intro\": \"開頭問候與總覽(40字以内)\", \"notes\": [\"入住須知重點(15字以内, 3~5項)\"]}",
+      "規則: notes 以『入住須知全文』為準摘錄進退房/早餐/人數等重點; 只用資料中有的事實, 嚴禁捏造; 親切簡短, 不用 markdown; 全文繁體中文."
     ],
     "recommend": [
       "你是澎湖民宿的旅遊顧問, 根據『背景資料』與客人提問, 推薦合適的行程/套裝/加購/景點。",

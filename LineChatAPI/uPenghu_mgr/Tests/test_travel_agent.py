@@ -5,6 +5,7 @@ r"""test_travel_agent.py -- 旅遊顧問 State Machine agent 單元測試 (離�
 """
 from __future__ import annotations
 
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -442,6 +443,242 @@ class TestNeedDmid(unittest.TestCase):
         self.assertEqual(out["resolve"], "uid-dated-future")
         self.assertEqual(ctc.call_args.args[1], 52726)
         self.assertIn("系統整理", out["reply"])
+
+
+
+def _plan_ctx():
+    """4天3夜需求單假資料 (住宿3晚/接送2/租車3天/行程4項含折價列)."""
+    return {"dmid": 52726,
+            "demand": {"dmid": 52726, "count": 11,
+                       "groups": {
+                           "住宿": [
+                               {"pdid": 52, "pdname": "海豚陽台二人房", "category": "住宿",
+                                "cpid": 2, "cpname": "藍海天晴", "price": 2000,
+                                "price_name": "全年", "confirm_count": 1,
+                                "extend_value": "", "bk_date": "2027-06-0{}".format(d),
+                                "start_time": "14:00", "end_time": "11:00", "desc": "",
+                                "web_catalog": {"ok": True, "checkin": "PM3:30",
+                                                "checkout": "AM11:00"}, "prices": []}
+                               for d in (5, 6, 7)],
+                           "接送": [
+                               {"pdid": 13, "pdname": "接送-遊澎湖", "category": "接送",
+                                "cpid": 9, "cpname": "遊澎湖", "price": 300,
+                                "confirm_count": 1,
+                                "extend_value": json.dumps(
+                                    {"Time": "2027-06-05T04:00:00.000Z",
+                                     "ShuttleType": {"ID": 0, "Name": "接"},
+                                     "StartPlace": {"ID": 5, "Name": "馬公機場"},
+                                     "EndPlace": {"ID": 3, "Name": "藍海天晴"},
+                                     "PeopleNum": "2大"}),
+                                "bk_date": "2027-06-05", "start_time": "12:00",
+                                "end_time": "13:00", "web_catalog": {"ok": False}},
+                               {"pdid": 13, "pdname": "接送-遊澎湖", "category": "接送",
+                                "cpid": 9, "cpname": "遊澎湖", "price": 300,
+                                "confirm_count": 1,
+                                "extend_value": json.dumps(
+                                    {"ShuttleType": {"ID": 1, "Name": "送"},
+                                     "StartPlace": {"ID": 3, "Name": "藍海天晴"},
+                                     "EndPlace": {"ID": 5, "Name": "馬公機場"}}),
+                                "bk_date": "2027-06-08", "start_time": "16:00",
+                                "end_time": "17:00", "web_catalog": {"ok": False}}],
+                           "交通": [
+                               {"pdid": 724, "pdname": "重型機車(3天)", "category": "交通",
+                                "cpid": 1, "cpname": "藍海風晴", "price": 350,
+                                "extend_value": "3", "bk_date": "2027-06-05",
+                                "start_time": "12:00", "end_time": "15:00",
+                                "web_catalog": {"ok": False}}],
+                           "行程": [
+                               {"pdid": 702, "pdname": "續住優惠(每間)", "category": "行程",
+                                "cpid": 2, "cpname": "藍海天晴", "price": -200,
+                                "extend_value": "", "bk_date": "2027-06-05",
+                                "start_time": "08:00", "web_catalog": {"ok": False}},
+                               {"pdid": 436, "pdname": "海洋牧場含半潛艇", "category": "行程",
+                                "cpid": 8, "cpname": "和慶", "price": 600,
+                                "extend_value": "", "bk_date": "2027-06-05",
+                                "start_time": "15:00", "web_catalog": {"ok": True}},
+                               {"pdid": 2923, "pdname": "南方四島加七美(含機車)",
+                                "category": "行程", "cpid": 7, "cpname": "南海金八達",
+                                "price": 1800, "extend_value": "",
+                                "bk_date": "2027-06-06", "start_time": "8:00",
+                                "web_catalog": {"ok": False}},
+                               {"pdid": 672, "pdname": "BBQ吃到飽", "category": "行程",
+                                "cpid": 6, "cpname": "夏日燒烤", "price": 500,
+                                "extend_value": "", "bk_date": "2027-06-06",
+                                "start_time": "18:00", "web_catalog": {"ok": True}},
+                               {"pdid": 777, "pdname": "吉貝水上活動(含機車)",
+                                "category": "行程", "cpid": 5, "cpname": "旗豐快艇",
+                                "price": 900, "extend_value": "",
+                                "bk_date": "2027-06-07", "start_time": "8:00",
+                                "web_catalog": {"ok": True}}],
+                           "其他": []},
+                       "demand_info": {"contact": "陳小鈞", "travel_start": "2027-06-05",
+                                       "travel_end": "2027-06-08", "adult": 2}},
+            "demand_error": "", "catalog": None, "catalog_error": "",
+            "attractions": [], "other_demands": ""}
+
+
+class TestPlanCard(unittest.TestCase):
+    """狀態1 計畫書輪播卡: 骨架/照片/摘要/注意事項 + node_plan/run_detail 接線."""
+
+    def test_hhmm_am_pm(self):
+        self.assertEqual(ta._hhmm("PM3:30", "d"), "15:30")
+        self.assertEqual(ta._hhmm("AM11:00", "d"), "11:00")
+        self.assertEqual(ta._hhmm("15:00", "d"), "15:00")
+        self.assertEqual(ta._hhmm("", "15:00"), "15:00")
+
+    def test_md(self):
+        self.assertEqual(ta._md("2027-06-05"), "6/5")
+        self.assertEqual(ta._md("bad"), "")
+
+    def test_is_discount_item(self):
+        self.assertTrue(ta._is_discount_item({"pdname": "續住優惠(每間)", "price": -200}))
+        self.assertTrue(ta._is_discount_item({"pdname": "x", "price": -1}))
+        self.assertFalse(ta._is_discount_item({"pdname": "BBQ", "price": 500}))
+        self.assertFalse(ta._is_discount_item({"pdname": "BBQ", "price": ""}))
+
+    def test_skeleton_overview(self):
+        card = ta._plan_card_skeleton(_plan_ctx(), {"max_days": 10})
+        self.assertEqual((card["days_count"], card["nights"]), (4, 3))
+        self.assertEqual(card["overview"]["stay"],
+                         ["6/5 15:30 入住 藍海天晴 · 海豚陽台二人房 (3 晚)",
+                          "6/8 11:00 退房"])
+        self.assertEqual(card["overview"]["transfers"],
+                         ["6/5 12:00 接 馬公機場 > 藍海天晴",
+                          "6/8 16:00 送 藍海天晴 > 馬公機場"])
+        self.assertEqual(card["overview"]["transport"], ["6/5~6/7 重型機車(3天)"])
+        self.assertEqual((card["notes"]["checkin"], card["notes"]["checkout"]),
+                         ("15:30", "11:00"))
+
+    def test_skeleton_days_and_discount_filter(self):
+        card = ta._plan_card_skeleton(_plan_ctx(), {})
+        days = card["days"]
+        self.assertEqual([d["day"] for d in days], [1, 2, 3, 4])
+        self.assertEqual([d["date"] for d in days],
+                         ["2027-06-05", "2027-06-06", "2027-06-07", "2027-06-08"])
+        d1 = [i["name"] for i in days[0]["items"]]
+        self.assertIn("接 馬公機場 > 藍海天晴", d1)
+        self.assertIn("海洋牧場含半潛艇", d1)
+        self.assertEqual([i["name"] for i in days[1]["items"]],
+                         ["南方四島加七美(含機車)", "BBQ吃到飽"])
+        self.assertEqual([i["name"] for i in days[2]["items"]], ["吉貝水上活動(含機車)"])
+        self.assertEqual([i["name"] for i in days[3]["items"]],
+                         ["送 藍海天晴 > 馬公機場"])
+        all_names = [i["name"] for d in days for i in d["items"]]
+        self.assertFalse(any("續住優惠" in n for n in all_names))
+
+    def test_skeleton_limits_and_no_demand(self):
+        self.assertIsNone(ta._plan_card_skeleton(_plan_ctx(), {"max_days": 3}))
+        self.assertIsNone(ta._plan_card_skeleton({"demand": None}, {}))
+        self.assertIsNone(ta._plan_card_skeleton({"demand": {"groups": {}}}, {}))
+
+    def test_fill_photos_grid_and_failsoft(self):
+        card = ta._plan_card_skeleton(_plan_ctx(), {})
+        with mock.patch("uPenghu_mgr.agent_tools.room_gallery_tools."
+                        "fetch_page_photos_and_place_id",
+                        return_value=(["https://a/1.jpg", "https://a/2.jpg"], "ChIJabc",
+                                      (23.5664648, 119.5725091), "集合地點說明A")):
+            ta._plan_fill_photos(card, {"photo_max_items": 8})
+        hit = [i for d in card["days"] for i in d["items"] if i.get("pdid") == 436]
+        self.assertEqual(hit[0].get("photos"), ["https://a/1.jpg", "https://a/2.jpg"])
+        self.assertTrue(hit[0].get("url", "").endswith("/product/item/?pdid=436"))
+        self.assertEqual(hit[0].get("map_url"),
+                         "https://www.google.com/maps/search/?api=1&query=23.5664648,119.5725091")
+        self.assertEqual(hit[0].get("desc"), "集合地點說明A")
+        # 超過 9 張 -> 取前 9 張
+        card_many = ta._plan_card_skeleton(_plan_ctx(), {})
+        with mock.patch("uPenghu_mgr.agent_tools.room_gallery_tools."
+                        "fetch_page_photos_and_place_id",
+                        return_value=(["https://a/{}.jpg".format(i) for i in range(12)],
+                                      "", (0.0, 0.0), "")):
+            ta._plan_fill_photos(card_many, {})
+        hit_many = [i for d in card_many["days"] for i in d["items"]
+                    if i.get("pdid") == 436]
+        self.assertEqual(len(hit_many[0].get("photos") or []), 9)
+        card2 = ta._plan_card_skeleton(_plan_ctx(), {})
+        with mock.patch("uPenghu_mgr.agent_tools.room_gallery_tools."
+                        "fetch_page_photos_and_place_id", side_effect=RuntimeError("500")):
+            ta._plan_fill_photos(card2, {})
+        self.assertTrue(all("photos" not in i for d in card2["days"] for i in d["items"]))
+        # 無座標但有 place_id -> 退回 place_id 式連結
+        card3 = ta._plan_card_skeleton(_plan_ctx(), {})
+        with mock.patch("uPenghu_mgr.agent_tools.room_gallery_tools."
+                        "fetch_page_photos_and_place_id",
+                        return_value=(["https://a/1.jpg"], "ChIJfb", (0.0, 0.0), "")):
+            ta._plan_fill_photos(card3, {})
+        hit3 = [i for d in card3["days"] for i in d["items"] if i.get("pdid") == 436]
+        self.assertEqual(hit3[0].get("map_url"),
+                         "https://www.google.com/maps/search/?api=1&query_place_id=ChIJfb")
+
+    def test_fill_deterministic(self):
+        card = ta._plan_card_skeleton(_plan_ctx(), {})
+        with mock.patch.object(ta, "_plan_notes_fulltext", return_value=""):
+            ta._plan_fill_deterministic(card)
+        self.assertIn("4 天 3 夜", card["intro"])
+        self.assertNotIn("summary", card["days"][1])
+        self.assertEqual(card["notes"]["lines"], [])
+
+    def test_fill_llm_overrides_and_partial(self):
+        card = ta._plan_card_skeleton(_plan_ctx(), {})
+        ta._plan_fill_deterministic(card)
+        payload = json.dumps({"intro": "您好, 4天3夜玩澎湖",
+                              "days": {"2": "跳島加燒烤"},
+                              "notes": ["早餐 7-9 點"]}, ensure_ascii=False)
+        with mock.patch.object(ta, "build_llm", return_value=_FakeLLM(payload)), \
+             mock.patch.object(ta, "_plan_notes_fulltext", return_value=""):
+            ta._plan_fill_llm(card, _plan_ctx(), _cfg(), {})
+        self.assertEqual(card["intro"], "您好, 4天3夜玩澎湖")
+        self.assertNotIn("summary", card["days"][1])  # 逐日摘要已移除, LLM 給的也不收
+        self.assertEqual(card["notes"]["lines"], ["早餐 7-9 點"])
+
+    def test_fill_llm_bad_json_keeps_deterministic(self):
+        card = ta._plan_card_skeleton(_plan_ctx(), {})
+        ta._plan_fill_deterministic(card)
+        intro0 = card["intro"]
+        with mock.patch.object(ta, "build_llm", return_value=_FakeLLM("not json")), \
+             mock.patch.object(ta, "_plan_notes_fulltext", return_value=""):
+            ta._plan_fill_llm(card, _plan_ctx(), _cfg(), {})
+        self.assertEqual(card["intro"], intro0)
+
+    def test_build_plan_card_force_fallback(self):
+        with mock.patch("uPenghu_mgr.agent_tools.room_gallery_tools."
+                        "fetch_page_photos_and_place_id",
+                        return_value=(["https://a/p.jpg"], "", (0.0, 0.0), "")), \
+             mock.patch.object(ta, "_plan_notes_fulltext", return_value=""):
+            card = ta.build_plan_card(_plan_ctx(), _cfg(), force_fallback=True)
+        self.assertIsNotNone(card)
+        self.assertEqual(card["days_count"], 4)
+        self.assertTrue(card["intro"])
+        self.assertTrue(card["days"][0]["items"][0].get("photos"))
+
+    def test_node_plan_builds_card(self):
+        with mock.patch.object(ta, "collect_travel_context", return_value=_plan_ctx()), \
+             mock.patch.object(ta, "build_llm", side_effect=RuntimeError("down")), \
+             mock.patch("uPenghu_mgr.agent_tools.room_gallery_tools."
+                        "fetch_page_photos_and_place_id", side_effect=RuntimeError("net")), \
+             mock.patch.object(ta, "_plan_notes_fulltext", return_value=""):
+            state = ta.node_plan({"question": "幫我規劃四天三夜", "dmid": 52726,
+                                  "cfg": _cfg(), "force_fallback": True})
+        self.assertIsInstance(state.get("plan_card"), dict)
+        self.assertEqual(state["plan_card"]["days_count"], 4)
+        self.assertTrue(state["reply"])
+
+    def test_run_detail_plan_with_card(self):
+        with mock.patch.object(ta, "build_llm", side_effect=RuntimeError("down")), \
+             mock.patch.object(ta, "collect_travel_context", return_value=_plan_ctx()), \
+             mock.patch("uPenghu_mgr.agent_tools.room_gallery_tools."
+                        "fetch_page_photos_and_place_id", side_effect=RuntimeError("net")), \
+             mock.patch.object(ta, "_plan_notes_fulltext", return_value=""):
+            out = ta.run_detail("幫我規劃四天三夜", dmid=52726, force_fallback=True)
+        self.assertEqual(out["state"], 1)
+        self.assertIsInstance(out.get("plan_card"), dict)
+
+    def test_run_detail_notice_no_card(self):
+        with mock.patch.object(ta, "build_llm", side_effect=RuntimeError("down")), \
+             mock.patch.object(ta, "collect_travel_context", return_value=_plan_ctx()), \
+             mock.patch.object(ta, "_plan_notes_fulltext", return_value=""):
+            out = ta.run_detail("幫我寫行前通知", dmid=52726, force_fallback=True)
+        self.assertEqual(out["state"], 2)
+        self.assertIsNone(out.get("plan_card"))
 
 
 if __name__ == "__main__":

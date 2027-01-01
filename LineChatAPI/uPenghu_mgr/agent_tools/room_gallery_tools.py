@@ -155,6 +155,66 @@ _CATALOG_MARK = "catalog_"
 _THUMB_RE = re.compile(r",w\d+\.(jpe?g|png)", re.I)
 # 單頁照片上限(carousel 12 bubble 上限留餘裕)。
 _MAX_ROOM_PHOTOS = 10
+# 詳情頁 Google Maps 嵌入的 place_id(行程卡「導航」按鈕用)。
+_PLACE_ID_RE = re.compile(r"place_id:(ChIJ[A-Za-z0-9_-]+)")
+
+
+def extract_place_id(html_text) -> str:
+    """詳情頁 HTML -> Google place_id; 無 -> ''."""
+    m = _PLACE_ID_RE.search(str(html_text or ""))
+    return m.group(1) if m else ""
+
+
+# embed 頁內座標對(lat,lng); 延遲/經度範圍過濾掉像素雜湊值。
+_PLACE_COORD_RE = re.compile(r"(?<!\d)([-+]?\d{1,2}\.\d{3,})\s*,\s*([-+]?\d{1,3}\.\d{3,})")
+# 詳情頁 iframe 內嵌的 Google Maps API key(embed 頁解析座標用)。
+_EMBED_KEY_RE = re.compile(r"[?&]key=([A-Za-z0-9_\-]+)")
+
+
+def extract_place_coords(html_text) -> tuple:
+    """HTML -> (lat, lng) 第一組合法座標; 無 -> (0.0, 0.0)."""
+    for m in _PLACE_COORD_RE.finditer(str(html_text or "")):
+        lat, lng = float(m.group(1)), float(m.group(2))
+        if -90 <= lat <= 90 and -180 <= lng <= 180:
+            return lat, lng
+    return 0.0, 0.0
+
+
+# 「集合地點」區塊後的 <p> 說明文字(旅客集合/動線說明).
+_MEET_DESC_RE = re.compile(r"集合地點.*?<p>(.*?)</p>", re.S)
+
+
+def extract_meeting_desc(html_text) -> str:
+    """詳情頁「集合地點」區塊 <p> 說明 -> 純文字; 無 -> ''."""
+    m = _MEET_DESC_RE.search(str(html_text or ""))
+    if not m:
+        return ""
+    s = _html.unescape(m.group(1))
+    s = re.sub(r"<[^>]+>", "", s)
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def extract_embed_key(html_text) -> str:
+    """詳情頁 iframe src -> Google Maps API key; 無 -> ''."""
+    m = _EMBED_KEY_RE.search(str(html_text or ""))
+    return m.group(1) if m else ""
+
+
+def fetch_place_coords_via_embed(place_id: str, api_key: str, *,
+                                 timeout: float = DEFAULT_TIMEOUT) -> tuple:
+    """embed v1 place 頁 -> (lat, lng); 任何失敗回 (0.0, 0.0)(不拋例外)."""
+    if not place_id or not api_key:
+        return (0.0, 0.0)
+    u = ("https://www.google.com/maps/embed/v1/place"
+         "?key={}&q=place_id:{}&language=zh-TW".format(api_key, place_id))
+    try:
+        resp = requests.get(u, timeout=timeout,
+                            headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) room-info-client/1.0"})
+        if resp.status_code != 200:
+            return (0.0, 0.0)
+        return extract_place_coords(resp.text)
+    except Exception:  # noqa: BLE001 - 座標補抓失敗不擋卡片
+        return (0.0, 0.0)
 
 
 def _detail_photo_url(raw: str) -> str:
@@ -190,8 +250,8 @@ def parse_room_page_photos(html_text: str) -> list:
     return out
 
 
-def fetch_room_page_photos(detail_url: str, *, timeout: float = DEFAULT_TIMEOUT) -> list:
-    """抓房間詳情頁 -> 該房照片清單; 抓取/解析失敗拋例外(呼叫端處理)。"""
+def fetch_page_photos_and_place_id(detail_url: str, *, timeout: float = DEFAULT_TIMEOUT) -> tuple:
+    """抓房間詳情頁 -> (照片清單, place_id, (lat,lng), 集合地點說明); 失敗拋例外。"""
     u = str(detail_url or "").strip()
     if not u:
         raise ValueError("缺少詳情頁網址")
@@ -199,4 +259,17 @@ def fetch_room_page_photos(detail_url: str, *, timeout: float = DEFAULT_TIMEOUT)
                         headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) room-info-client/1.0"})
     if resp.status_code != 200:
         raise RuntimeError(f"詳情頁 HTTP {resp.status_code}: {u}")
-    return parse_room_page_photos(resp.text)
+    photos = parse_room_page_photos(resp.text)
+    pid = extract_place_id(resp.text)
+    coords = extract_place_coords(resp.text)
+    if pid and not (coords[0] or coords[1]):
+        # 詳情頁只有 place_id; 座標在 embed 頁 -> 用內嵌 key 補抓一次.
+        coords = fetch_place_coords_via_embed(pid, extract_embed_key(resp.text),
+                                              timeout=timeout)
+    return photos, pid, coords, extract_meeting_desc(resp.text)
+
+
+def fetch_room_page_photos(detail_url: str, *, timeout: float = DEFAULT_TIMEOUT) -> list:
+    """抓房間詳情頁 -> 該房照片清單; 抓取/解析失敗拋例外(呼叫端處理)。"""
+    photos, _pid = fetch_page_photos_and_place_id(detail_url, timeout=timeout)
+    return photos

@@ -19,6 +19,7 @@ sys.path.insert(0, str(REPO))
 import config  # noqa: E402
 import reply_record  # noqa: E402
 from formats import flex_general_card  # noqa: E402
+from formats import flex_travel_plan_card  # noqa: E402
 
 SUG = {"hotelname": "澎湖民宿藍海天晴", "name": "陳建聖b",
        "chat_file": "澎湖民宿藍海天晴-2026_12_31-陳建聖b.json"}
@@ -42,6 +43,25 @@ class FlexFlattenTests(unittest.TestCase):
     def test_flatten_without_guest_name(self):
         text = reply_record.flex_to_record_text(_flex_msg("內文", guest_name=""))
         self.assertEqual(text, "AI客服回覆 內文 聯絡我們")
+
+    def test_travel_plan_carousel_flattens_all_cards(self):
+        card = {"days_count": 1, "travel_start": "2027-06-05",
+                "travel_end": "2027-06-05", "intro": "共 1 天",
+                "overview": {"stay": ["6/5 15:00 入住"], "transfers": [],
+                             "transport": []},
+                "days": [{"day": 1, "date": "2027-06-05", "summary": "自由活動",
+                          "items": []}],
+                "notes": {"checkin": "15:00", "checkout": "11:00",
+                          "lines": ["早餐 7~9 點"]}}
+        flex = flex_travel_plan_card.build_flex("", plan_card=card,
+                                                guest_name="陳建聖b")
+        msg = {"type": "flex", "altText": flex["altText"],
+               "contents": flex["contents"]}
+        text = reply_record.message_to_record_text(msg)
+        self.assertIn("AI客服回覆", text)
+        self.assertIn("6/5 15:00 入住", text)
+        self.assertIn("自由活動 · 返程", text)
+        self.assertIn("聯絡我們", text)
 
     def test_carousel_joins_bubbles_in_order(self):
         b1 = {"header": {"contents": [{"type": "text", "text": "卡一"}]},

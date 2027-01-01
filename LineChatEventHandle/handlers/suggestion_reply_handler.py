@@ -467,6 +467,7 @@ class SuggestionReplyHandler(TopicHandler):
     def _post_push(self, token: str, user_id: str, messages: list, sug: dict | None = None) -> bool:
         """用 LINE push 端點送 messages(reply token 失效時的補送通道); 2xx 回 True。"""
         if not token or not user_id or not messages:
+            print(f"[reply-suggest] push 略過守衛: token={bool(token)} uid={bool(user_id)} msgs={bool(messages)}")
             return False
         payload = json.dumps(
             {"to": user_id, "messages": messages},

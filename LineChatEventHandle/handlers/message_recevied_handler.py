@@ -666,6 +666,9 @@ def _build_flex(refs, guest_name: str, pending: str = "", hotel: str = "",
     # 民宿選擇卡: ask_kind 決定按鈕文字(vacancy=查詢X空房 / rooms=看X房間資訊)
     if fmt == "flex_hotel_choice_card.py" and str(r.get("ask_kind") or "").strip():
         rkwargs["ask_kind"] = str(r["ask_kind"]).strip()
+    # 旅遊計畫書輪播卡: agent 的結構化計畫卡傳給 format(超限/結構不對回 None 降級)
+    if fmt == "flex_travel_plan_card.py" and isinstance(r.get("plan_card"), dict):
+        rkwargs["plan_card"] = r["plan_card"]
     msg = formats.render(fmt, text, **rkwargs)
     # 專屬格式算繪失敗(例參考文檔段結構改了認不出來) -> 降級通用卡片, 不再退純文字。
     if not msg and fmt != "flex_general_card.py":

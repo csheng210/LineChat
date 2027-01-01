@@ -385,6 +385,11 @@ def collect_references(classification, rag_dir=DEFAULT_RAG_DIR, max_refs=3,
                         if st == "confirm":
                             # 訂單確認 -> 專屬確認卡片(確認/取消按鈕)
                             rec["format"] = "flex_booking_confirm_card.py"
+                        if isinstance(adata.get("plan_card"), dict):
+                            # 狀態1 旅遊計畫書: 結構化計畫卡 -> 輪播卡片
+                            # (算繪失敗/超限由 _build_flex 降級通用卡片)
+                            rec["plan_card"] = adata["plan_card"]
+                            rec["format"] = "flex_travel_plan_card.py"
                         if isinstance(adata.get("rooms"), list):
                             rec["rooms"] = adata["rooms"]
                         if isinstance(adata.get("room_photos"), list):

@@ -250,7 +250,7 @@ def travel_consult(req: TravelConsultRequest):
                                           line_user_id=req.line_user_id)
     return {"report": d.get("reply", ""), "state": d.get("state", ""),
             "category": d.get("category", ""), "mode": d.get("mode", ""),
-            "resolve": d.get("resolve", "")}
+            "resolve": d.get("resolve", ""), "plan_card": d.get("plan_card")}
 
 
 # ---- 第 8 類訂單/消費明細 agent ----
