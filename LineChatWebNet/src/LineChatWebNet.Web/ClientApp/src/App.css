@@ -1631,6 +1631,9 @@
 .lk-row { display: flex; align-items: center; gap: 8px; padding: 8px 6px; border-bottom: 1px solid #eef3f0; cursor: pointer; font-size: 13px; }
 .lk-row:hover { background: #f2f8f4; }
 .lk-row.sel { background: #e8f8ee; }
+.lk-badge { font-size: 11px; padding: 1px 6px; border-radius: 8px; white-space: nowrap; }
+.lk-badge-ok { color: #1a7f4b; background: #e2f5ea; border: 1px solid #bfe6cf; }
+.lk-badge-other { color: #9a6207; background: #fdf3e0; border: 1px solid #f0dcb4; }
 .lk-prev { flex: 1; min-width: 0; overflow-y: auto; padding: 10px 14px; }
 .lk-line { font-size: 13px; margin: 4px 0; color: #22302a; }
 .lk-bill { border: 1px solid #cfdcd4; background: #fff; border-radius: 6px; padding: 4px 12px; font-size: 12px; cursor: pointer; color: #06793a; margin: 6px 0; }

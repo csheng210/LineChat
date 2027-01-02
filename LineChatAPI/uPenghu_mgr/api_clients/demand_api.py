@@ -124,6 +124,7 @@ _TD_RE = re.compile(r"<td[^>]*>(.*?)</td>", re.S)
 _TAG_RE = re.compile(r"<[^>]+>")
 _NAME_RE = re.compile(r'<a href="/demand/item/\d+">([^<]*)</a>')
 _TEL_RE = re.compile(r'<a href="tel:([^"]*)"')
+_LINEUID_TD_RE = re.compile(r'<td[^>]*\blineuserid="([^"]*)"')
 _CR_RE = re.compile(r"^(.*?)(\d{4}/\d{2}/\d{2} \d{2}:\d{2})")
 
 
@@ -132,6 +133,8 @@ def parse_keyword_results(html_text: str) -> list[dict]:
 
     每列欄位: 聯絡資訊(姓名+電話) / 執行期間 / 所屬公司 / 建立資訊 /
     已付(應付) / 天數(狀態) / 動作。頁面 CJK 為 &#x...; entity, 先 unescape。
+    lineuserid: mgr 在第一格 td(聯絡資訊)加 lineuserid 屬性(複合值, 未連結為空);
+    舊頁無此屬性時回空字串(向後相容)。
     """
     text = html.unescape(html_text or "")
     rows: list[dict] = []
@@ -151,9 +154,11 @@ def parse_keyword_results(html_text: str) -> list[dict]:
         pay_m = re.search(r"(\d+)\s*\((\d+)\)", pay_cell)
         crd_m = re.search(r"(\d+)\s*\(([^)]*)\)", crd_cell)
         cr_m = _CR_RE.match(_TAG_RE.sub("", cells[3]).strip())
+        lu_m = _LINEUID_TD_RE.search(raw)
         rows.append({
             "dmid": int(dm.group(1)),
             "contact": (name_m.group(1).strip() if name_m else ""),
+            "lineuserid": (lu_m.group(1).strip() if lu_m else ""),
             "tel": (tel_m.group(1).strip() if tel_m else ""),
             "start": dates[0] if len(dates) > 0 else "",
             "end": dates[1] if len(dates) > 1 else "",

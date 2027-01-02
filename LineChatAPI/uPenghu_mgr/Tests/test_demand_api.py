@@ -35,6 +35,27 @@ class TestParseKeywordResults(unittest.TestCase):
         self.assertEqual(r["state"], "確認")
         self.assertEqual(r["cr_user"], "陳建聖")
 
+    def test_lineuserid_from_td_attribute(self):
+        # mgr 在第一格 td 加 lineuserid 屬性(複合值); 有就 parse 進欄位。
+        html = (
+            '<table><tr><th>聯絡資訊</th><th>執行期間</th><th>所屬公司</th>'
+            '<th>建立資訊</th><th>已付(應付)</th><th>天數(狀態)</th><th>動作</th></tr>'
+            '<tr><td lineuserid="藍海天晴:U6abc"><a href="/demand/item/52136">王小明</a>'
+            '<br /><a href="tel:0912345678">0912345678</a></td>'
+            '<td>2026-05-16<br />2026-05-19</td><td>藍海天晴</td>'
+            '<td>管理員<br />2026-05-01 10:00</td><td>0<br />(0)</td>'
+            '<td>3<br />(確認)</td>'
+            '<td><span dmid="52136" class="demand-del k-button">刪除</span></td></tr></table>'
+        )
+        rows = da.parse_keyword_results(html)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["lineuserid"], "藍海天晴:U6abc")
+
+    def test_lineuserid_empty_on_old_page(self):
+        # fixture 是 mgr 加屬性前擷取的 -> 全部空字串(向後相容)。
+        for r in self.rows:
+            self.assertEqual(r.get("lineuserid", ""), "")
+
     def test_all_rows_have_dmid(self):
         self.assertGreater(len(self.rows), 1)
         for r in self.rows:

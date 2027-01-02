@@ -581,6 +581,8 @@ function App() {
           sender: detail.account,
           type: 'text',
           read: null,
+          // 附加標記: merge.mjs 近時窗去重用(涵蓋附加記時與 LINE 顯示的漂移)
+          src: 'web_manual',
           date: now.getFullYear() + '/' + pad(now.getMonth() + 1) + '/' + pad(now.getDate()),
           time: pad(now.getHours()) + ':' + pad(now.getMinutes()),
         })
@@ -1358,21 +1360,28 @@ function App() {
               {linkError && <p className="demands-note err">{linkError}</p>}
               {linkBusy && <p className="demands-note">搜尋中…</p>}
               {linkRows && !linkRows.length && <p className="demands-note">沒有符合的需求單</p>}
-              {(linkRows || []).map((d) => (
-                <div
-                  key={d.dmid}
-                  className={'lk-row' + (linkSel && linkSel.dmid === d.dmid ? ' sel' : '')}
-                  role="button"
-                  tabIndex={0}
-                  onClick={() => onSelectLinkRow(d)}
-                  onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onSelectLinkRow(d) } }}
-                >
-                  <span className="demands-dmid">#{d.dmid}</span>
-                  <span className="demands-main">{d.contact} <span className="demands-co">{d.company}</span></span>
-                  <span className="demands-dates">{d.start}~{d.end}</span>
-                  <span className="demands-state">{d.state}</span>
-                </div>
-              ))}
+              {(linkRows || []).map((d) => {
+                const comp = (demandsData && demandsData.resolvedComposite) || ''
+                const linked = !!d.lineuserid && d.lineuserid === comp
+                return (
+                  <div
+                    key={d.dmid}
+                    className={'lk-row' + (linkSel && linkSel.dmid === d.dmid ? ' sel' : '')}
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => onSelectLinkRow(d)}
+                    onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onSelectLinkRow(d) } }}
+                  >
+                    <span className="demands-dmid">#{d.dmid}</span>
+                    <span className="demands-main">{d.contact} <span className="demands-co">{d.company}</span></span>
+                    <span className="demands-dates">{d.start}~{d.end}</span>
+                    <span className="demands-state">{d.state}</span>
+                    {!!d.lineuserid && (linked
+                      ? <span className="lk-badge lk-badge-ok">已連結</span>
+                      : <span className="lk-badge lk-badge-other" title={d.lineuserid}>已連結·其他</span>)}
+                  </div>
+                )
+              })}
             </div>
             <div className="lk-prev">
               {linkPrevBusy && <p className="demands-note">載入預覽…</p>}
