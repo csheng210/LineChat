@@ -138,6 +138,8 @@ def _all_summaries() -> list[dict]:
                 "endDate": data.get("endDate", ""),
                 "totalMessages": data.get("totalMessages", len(data.get("messages", []))),
                 "Unread": bool(data.get("Unread", False)),
+                "lineUserId": data.get("lineUserId", ""),
+                "webChatId": data.get("webChatId", ""),
             }
         )
     with _CACHE_LOCK:

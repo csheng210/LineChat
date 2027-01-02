@@ -8,7 +8,8 @@ import net from 'node:net';
 import { backupChatHistoryByDateline } from './history_backup.mjs';
 import { collectUnreadRooms } from './unread_preview.mjs';
 import { normalizeRecord } from './record.mjs';
-import { FN_SAFE, mergeMessages, buildRecord, computeStale, snapshotDir, setUnreadField, scanPriorHistory, keyOf, timeMinutes } from './merge.mjs';
+import { FN_SAFE, mergeMessages, buildRecord, computeStale, snapshotDir, setUnreadField, scanPriorHistory, scanPriorByLineUserId, keyOf, timeMinutes } from './merge.mjs';
+import { fetchRoomIndex, loadLineUserMap, syncBridge, resolveRoomEntry, resolveLineUserId } from './lib/room_ids.mjs';
 
 // 單帳號 watchdog: 任一帳號的備份/未讀掃描若卡住(如 SPA 導航中 frame.evaluate 掛住),
 //   逾時即丟錯讓該帳號的 try/catch 接住並跳過, 不讓單一帳號凍住整輪同步(全域逾時長達 30 分鐘)。
@@ -274,16 +275,41 @@ export async function runSyncFlow(opts) {
         log(`  [未讀] ${account} 抓取失敗: ${e.message}`);
         continue;
       }
+      // 聊天室索引 + 橋接表(與已讀路徑相同; 失敗時跳過 ID 回填, 不阻擋同步)
+      let roomIndex = [];
+      let bridge = {};
+      try {
+        roomIndex = await fetchRoomIndex(ctx, account);
+        bridge = syncBridge(roomIndex, loadLineUserMap(), account);
+      } catch (e) {
+        log(`  [未讀] 聊天室索引/橋接取得失敗(跳過 ID 回填): ${e.message}`);
+      }
       log(`  未讀房間 ${rooms.length} 間 -> 合併寫入`);
       for (const raw of rooms) {
         const norm = normalizeRecord(raw);
         const accSeg = FN_SAFE(norm.account) || 'unknown';
         const personSeg = FN_SAFE(norm.person) || 'unknown';
-        const existingMsgs = scanPriorHistory(chatDir, norm.account, norm.person).msgs;
+        const entry = roomIndex.length ? resolveRoomEntry(roomIndex, norm.person) : null;
+        const webChatId = entry ? entry.chatId : '';
+        const lineUserId = entry ? resolveLineUserId(bridge, entry.userId) : '';
+        let existingMsgs = scanPriorHistory(chatDir, norm.account, norm.person).msgs;
+        let oldIdFiles = [];
+        if (lineUserId) {
+          const priorId = scanPriorByLineUserId(chatDir, norm.account, lineUserId);
+          if (priorId.msgs.length) {
+            existingMsgs = mergeMessages(priorId.msgs, existingMsgs);
+            oldIdFiles = priorId.files.filter((f) => { const k = keyOf(f); return k && FN_SAFE(k.person) !== personSeg; });
+            if (oldIdFiles.length) log(`    [改名合併] ${norm.person} 依 lineUserId 辨識到舊名檔: ${oldIdFiles.join(', ')}`);
+          }
+        }
         const merged = mergeMessages(existingMsgs, norm.messages);
-        const rec = buildRecord({ account: norm.account, accountId: norm.accountId, person: norm.person, messages: merged, Unread: true });
+        const rec = buildRecord({ account: norm.account, accountId: norm.accountId, person: norm.person, messages: merged, Unread: true,
+          extra: Object.assign({}, lineUserId ? { lineUserId } : {}, webChatId ? { webChatId } : {}) });
         const newName = accSeg + '-' + (FN_SAFE(rec.endDate) || 'noDate') + '-' + personSeg + '.json';
         fs.writeFileSync(path.join(chatDir, newName), JSON.stringify(rec, null, 2), 'utf8');
+        for (const f of oldIdFiles) {
+          try { fs.unlinkSync(path.join(chatDir, f)); log(`    [改名合併] 已刪除舊名檔 ${f}`); } catch { /* 忽略 */ }
+        }
         if (!unreadChanged.includes(newName)) unreadChanged.push(newName);
         log(`    [未讀合併] ${newName} (既有 ${existingMsgs.length} + 未讀 ${norm.messages.length} -> ${merged.length} 則)`);
       }

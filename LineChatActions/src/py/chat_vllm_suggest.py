@@ -685,6 +685,9 @@ def resolve_line_user_id(chat_path, chat_dir=DEFAULT_CHAT_DIR,
         elif isinstance(rec, dict):
             hotel = str(rec.get("account") or "")
             person = str(rec.get("person") or "")
+            uid0 = str(rec.get("lineUserId") or "").strip()
+            if uid0:  # 同步時已橋接好的 Kafka userId: 直接取用, 不再靠名稱比對
+                return uid0
     except Exception:
         pass
     if not (hotel and person):
