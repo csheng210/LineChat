@@ -40,14 +40,15 @@ CLI:
    - 否則 line_user_map 查 hotelname → `demand_link_lib._hotel_variants` 組「民宿:userId」→ mgr `/demand/listlineuserid` 反查(變體逐一嘗試,精確比對)。
    - map 未命中 → 試 `_DEFAULT_HOTELS`(藍海天晴/藍海風晴/飛樂米 各變體)。
    - 抓取例外 → **error**。
-3. 候選選單 `pick_candidate`:
+3. **日期前置比對**(問句含 `M/D-M/D`、`M月D日到M月D日` 或單一日期時):`_q_date_span` 抽日期 + `_pick_date_match` 與需求單列比對(重疊即命中; 年份未明示時先試今年、再試列上出現過的年)。命中取消/作廢單 → 直接告知該單狀態(state=bill 定稿);無命中 → 降級 `pick_candidate` 最近一筆, 回覆開頭加「找不到 M/D~M/D 的訂單, 改列最近的一筆:」。`#編號` 明確指定時永遠優先於日期。
+4. 候選選單 `pick_candidate`:
    - 有效日期 = start 符合 `YYYY-MM-DD` 且年≠0001;
    - **未來**(start >= 今天)取最近一筆,同日取 dmid 較大;
    - 無未來 → 最近一筆**過去**住宿(開頭標「您已入住的訂單」);
    - 全部零日期 → dmid 最大;
    - 入選單為取消/作廢/移除/刪除狀態 → **manual**(固定文字)。
-4. 明細:`demand_billing_api.build_billing_summary(dmid)` + `format_report`(例外 → error)。
-5. 組合回覆:開場intro + 明細 + `_others_note`(其他有效未來單,取 start 最近前 3 筆,`#dmid (起~訖)` +「等 N 筆」+「如需其他筆的明細,請告知訂單編號(#編號)或入住日期。」)。
+5. 明細:`demand_billing_api.build_billing_summary(dmid)` + `format_report`(例外 → error)。
+6. 組合回覆:開場intro + 明細 + `_others_note`(空行 + `----` 區隔 + 「其他訂單:」標題,其他有效未來單逐行 `#dmid (起~訖)`,取 start 最近前 3 筆,超過加「…還有 N 筆」,末行「如需其他筆的明細,請告知訂單編號(#編號)或入住日期。」)。
 
 ## 4. State 與固定文字
 
@@ -82,7 +83,7 @@ HTTP:`POST /api/demand-bill/ask`,body `DemandBillAskRequest{prompt(必填), ques
 
 | 輸入 | 結果 |
 |---|---|
-| 「給我消費明細」 | bill #52726(陳小鈞 2027-06-05~06-08,住宿 8240 + 續住優惠 3×-300 = 7340 = pay_total ✓) |
+| 「給我消費明細」 | bill #52726(陳小鈞 2027-06-05~06-08,住宿 8240 + 續住優惠 3×-300 = 7340, 應收合計口徑 ✓; mgr PayTotal 租車不乘天數、不採用) |
 | 「我想取消訂房」 | manual |
 | uid="" | notfound |
 | 「明細 #52727」 | dmid route → #52727(7460)✓ |

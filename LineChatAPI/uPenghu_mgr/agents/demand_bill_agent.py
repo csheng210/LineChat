@@ -131,23 +131,97 @@ def _billing_text(dmid: int) -> str:
     return demand_billing_api.format_report(data)
 
 
-def _others_note(rows: list, selected: dict, *, limit: int = 3) -> str:
-    """其他有效訂單提示 (排除選定單與取消單, 最多 limit 筆)。"""
+def _others_note(rows: list, selected: dict, *, limit: int = 3, today: str = "") -> str:
+    """其他訂單提示: 只列未來未實現的單 (入住日 >= 今天),
+    排除選定單與取消單, 最多 limit 筆。"""
+    today = today or _date.today().isoformat()
     sel_dmid = int(selected.get("dmid") or 0)
     others = [r for r in _valid_dated(rows)
-              if int(r.get("dmid") or 0) != sel_dmid and not _is_cancelled(r)]
+              if int(r.get("dmid") or 0) != sel_dmid and not _is_cancelled(r)
+              and str(r.get("start")) >= today]
     if not others:
         return ""
     others.sort(key=lambda r: str(r.get("start")))
-    parts = []
+    body = ["----", "其他訂單:"]
     for r in others[:limit]:
         s = str(r.get("start") or "")
         e = str(r.get("end") or "")
         span = "{} ~ {}".format(s, e) if e and e != s else s
-        parts.append("#{} ({})".format(r.get("dmid"), span))
-    more = " 等 {} 筆".format(len(others)) if len(others) > limit else ""
-    return ("\n\n其他訂單: " + "、".join(parts) + more +
-            "\n如需其他筆的明細, 請告知訂單編號(#編號)或入住日期。")
+        body.append("#{} ({})".format(r.get("dmid"), span))
+    if len(others) > limit:
+        body.append("…還有 {} 筆".format(len(others) - limit))
+    body.append("如需其他筆的明細, 請告知訂單編號(#編號)或入住日期。")
+    return "\n\n" + "\n".join(body)
+
+
+# ---------- 問句日期解析 (明細比對前置) ----------
+
+_QRANGE_MD_RE = re.compile(
+    r"(?:(\d{4})[-/])?(\d{1,2})[-/](\d{1,2})\s*[-~–—到至]\s*(?:(\d{4})[-/])?(\d{1,2})[-/](\d{1,2})")
+_QRANGE_CN_RE = re.compile(
+    r"(?:(\d{4})[-/]?)?(\d{1,2})月(\d{1,2})日?\s*[-~–—到至]\s*(?:(\d{4})[-/]?)?(\d{1,2})月(\d{1,2})日?")
+_QSINGLE_RE = re.compile(r"(?:(\d{4})[-/])?(\d{1,2})[-/](\d{1,2})")
+
+
+def _q_date_span(question: str):
+    """問句抽日期範圍 -> ((m1,d1,y1|None),(m2,d2,y2|None)); 單一日期 -> (d,d); 無 -> None.
+
+    只認 M/D 與 M月D日 寫法 (年可省略, 比對時由需求單列推定年份);
+    # 前綴數字 (訂單編號) 不視為日期。"""
+    q = str(question or "")
+    m = _QRANGE_CN_RE.search(q) or _QRANGE_MD_RE.search(q)
+    if m:
+        y1, m1, d1, y2, m2, d2 = [int(x) if x else None for x in m.groups()]
+        if (m2, d2) < (m1, d1):
+            (m1, d1), (m2, d2) = (m2, d2), (m1, d1)
+            y1, y2 = y2, y1
+        return (m1, d1, y1), (m2, d2, y2)
+    m = _QSINGLE_RE.search(q)
+    if m and not q[:m.start()].endswith("#"):
+        y, mo, d = [int(x) if x else None for x in m.groups()]
+        return (mo, d, y), (mo, d, y)
+    return None
+
+
+def _fmt_span(span) -> str:
+    (m1, d1, _), (m2, d2, _) = span
+    if (m1, d1) == (m2, d2):
+        return "{}/{}".format(m1, d1)
+    return "{}/{}~{}/{}".format(m1, d1, m2, d2)
+
+
+def _pick_date_match(rows: list, span):
+    """依問句日期範圍找符合的需求單列 (含取消單, 供狀態告知).
+
+    年份推定: 問句明示年優先; 否則先試今年、再試列上出現過的年份,
+    第一個有命中的年勝出。多筆命中: 非取消優先, 其次入住日最近。"""
+    (m1, d1, y1), (m2, d2, y2) = span
+    dated = _valid_dated(rows)
+    years = [y for y in (y1, y2) if y]
+    if not years:
+        years = [_date.today().year]
+        for r in dated:
+            try:
+                yr = int(str(r.get("start"))[:4])
+            except ValueError:
+                continue
+            if yr > 1 and yr not in years:
+                years.append(yr)
+    for y in years:
+        try:
+            s, e = _date(y, m1, d1), _date(y, m2, d2)
+        except ValueError:
+            continue
+        if e < s:
+            s, e = e, s
+        siso, eiso = s.isoformat(), e.isoformat()
+        hits = [r for r in dated
+                if str(r.get("start")) <= eiso
+                and (str(r.get("end")) or str(r.get("start"))) >= siso]
+        if hits:
+            live = [r for r in hits if not _is_cancelled(r)] or hits
+            return min(live, key=lambda r: (str(r.get("start")), int(r.get("dmid") or 0)))
+    return None
 
 # ---------- 對外主函式 ----------
 
@@ -174,6 +248,7 @@ def run_detail(line_user_id: str = "", *, question: str = "", chat_text: str = "
         print("[demand_bill_agent] 反查失敗: {}".format(exc), file=sys.stderr)
         return dict(base, state="error", reply=_ERROR_REPLY)
 
+    date_note = ""
     if route == "dmid":
         target = next((r for r in rows if int(r.get("dmid") or 0) == dmid_q), None)
         if target is None:
@@ -182,9 +257,29 @@ def run_detail(line_user_id: str = "", *, question: str = "", chat_text: str = "
     else:
         if not rows:
             return dict(base, state="notfound", reply=_NOTFOUND_REPLY)
-        selected, kind = pick_candidate(rows)
+        # 前置: 問句有日期 -> 先比對需求單日期; 無命中降級 pick_candidate + 開頭註記
+        selected, kind = None, ""
+        span = _q_date_span(question)
+        if span:
+            matched = _pick_date_match(rows, span)
+            if matched is not None:
+                if _is_cancelled(matched):
+                    m_dmid = int(matched.get("dmid") or 0)
+                    ms = str(matched.get("start") or "")
+                    me = str(matched.get("end") or "")
+                    m_span = "{} ~ {}".format(ms, me) if me and me != ms else ms
+                    m_state = str(matched.get("state") or "").strip() or "取消/作廢"
+                    return dict(base, state="bill", route=route, dmid=m_dmid,
+                                reply=("訂單 #{} ({}) 目前狀態: {}。這筆需要由店員親自為您處理~ "
+                                       "已通知店員, 會盡快與您聯絡喔~ 謝謝").format(
+                                           m_dmid, m_span, m_state))
+                selected, kind = matched, "dated-match"
+            else:
+                date_note = "找不到 {} 的訂單, 改列最近的一筆:".format(_fmt_span(span))
         if selected is None:
-            return dict(base, state="notfound", reply=_NOTFOUND_REPLY)
+            selected, kind = pick_candidate(rows)
+            if selected is None:
+                return dict(base, state="notfound", reply=_NOTFOUND_REPLY)
 
     if _is_cancelled(selected):
         return dict(base, state="manual", dmid=int(selected.get("dmid") or 0),
@@ -203,7 +298,9 @@ def run_detail(line_user_id: str = "", *, question: str = "", chat_text: str = "
         intro = "您的需求單消費明細如下:"
     else:
         intro = "您的訂單消費明細如下:"
-    reply = intro + "\n" + str(text).strip() + _others_note(rows, selected)
+    reply = intro + "\n\n" + str(text).strip() + _others_note(rows, selected)
+    if date_note:
+        reply = date_note + "\n" + reply
     return {"state": "bill", "route": route, "dmid": dmid, "reply": reply}
 
 

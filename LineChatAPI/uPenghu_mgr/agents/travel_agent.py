@@ -109,8 +109,11 @@ def _prompt_text(cfg: dict, key: str, default: str) -> str:
 
 # ---------- dmid 前置解析 (line_user_id -> 需求單) ----------
 
-def _others_note_text(rows: list, *, limit: int = 3) -> str:
-    """其他需求單提示: 名稱+日期 (不含價), 供模型行文時提及."""
+def _others_note_text(rows: list, *, limit: int = 3, today: str = "") -> str:
+    """其他需求單提示: 名稱+日期 (不含價), 供模型行文時提及.
+
+    只列未來未實現的單: 入住日 >= 今天; 零日期單入住未知, 一併保留."""
+    today = today or _date.today().isoformat()
     dated = []
     for r in rows or []:
         if not isinstance(r, dict):
@@ -118,13 +121,16 @@ def _others_note_text(rows: list, *, limit: int = 3) -> str:
         dmid = int(r.get("dmid") or 0)
         if dmid <= 0:
             continue
+        start = str(r.get("start") or "")
+        end = str(r.get("end") or "")
+        has_date = bool(re.match(r"^\d{4}-\d{2}-\d{2}$", start)) and not start.startswith("0001")
+        if has_date and start < today:
+            continue  # 已實現 (已入住/已退房) 的單不提示
         seg = "#{}".format(dmid)
         name = str(r.get("contact") or "").strip()
         if name:
             seg += " " + name
-        start = str(r.get("start") or "")
-        end = str(r.get("end") or "")
-        if re.match(r"^\d{4}-\d{2}-\d{2}$", start) and not start.startswith("0001"):
+        if has_date:
             seg += " {} ~ {}".format(start, end or start)
         dated.append(seg)
     if not dated:

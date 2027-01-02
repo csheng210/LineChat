@@ -78,8 +78,6 @@ class TestBuildBillingSummary(unittest.TestCase):
         self.assertEqual(s["refunded"], 0)
         # balance = total - paid = 10800 - 18000 = -7200 (超付)
         self.assertEqual(s["balance"], -7200)
-        # sys_total 與 PayTotal 同口徑 (無租車列時應相等)
-        self.assertEqual(s["sys_total"], s["total"])
         self.assertEqual(len(s["pay_flows"]), 2)
 
     def test_refund_direction(self):
@@ -89,12 +87,6 @@ class TestBuildBillingSummary(unittest.TestCase):
         s = db.build_billing_summary(52136)
         self.assertEqual(s["paid"], 18000)
         self.assertEqual(s["refunded"], 3000)
-
-    def test_total_mismatch_flagged(self):
-        _install_fakes(self)
-        s = db.build_billing_summary(52136)
-        # 明細合計 10800 != PayTotal 15500 -> 應標記不一致
-        self.assertIn("不一致", s["total_mismatch"])
 
     def test_rental_days_multiplier(self):
         rows = _ROWS + [_row(3, "重型機車", "全年", 300, 2, "2026-05-16")]
@@ -107,10 +99,7 @@ class TestBuildBillingSummary(unittest.TestCase):
         item = rental["items"][0]
         self.assertEqual(item["days"], 3)
         self.assertEqual(item["subtotal"], 1800)       # 300 x 2台 x 3天
-        self.assertEqual(item["subtotal_noday"], 600)  # mgr PayTotal 口徑
         self.assertEqual(s["total"], 10800 + 1800)
-        self.assertEqual(s["sys_total"], 10800 + 600)
-        self.assertIn("租車天數已計入", s["rental_days_note"])
         text = db.format_report(s)
         self.assertIn("2 x 300 x 3天 = 1800", text)
 
@@ -177,8 +166,9 @@ class TestFormatReport(unittest.TestCase):
         text = db.format_report(db.build_billing_summary(52136))
         for frag in ("需求單 #52136", "藍海風晴", "洪國軒A2", "0972726530",
                      "2026-05-16", "3 晚", "吉貝四人房", "3 x 3000 = 9000",
-                     "夜釣小管", "6 x 500 = 3000", "-1200", "總計: 10800",
-                     "已付: 18000", "超付: 7200", "付款紀錄", "房間訂金 10000",
+                     "夜釣小管", "6 x 500 = 3000", "-1200", "應收合計: 10800",
+                     "已付: 18000", "超付: 7200", "付款紀錄:", "2026-03-30: 10000",
+                     "已付總額: 18000",
                      "含優惠折價: -1200"):
             self.assertIn(frag, text)
 
@@ -190,6 +180,15 @@ class TestFormatReport(unittest.TestCase):
              "FFromAccName": "需求單帳號", "FToAccName": "藍海風晴郵局帳號"}]
         text = db.format_report(db.build_billing_summary(52136))
         self.assertIn("已結清", text)
+
+    def test_unpaid_shows_paid_and_balance(self):
+        # 未付任何款: 仍要呈現 應收合計 / 已付 0 / 未付尾款
+        _install_fakes(self, payflow=[])
+        text = db.format_report(db.build_billing_summary(52136))
+        self.assertIn("應收合計: 10800", text)
+        self.assertIn("已付: 0", text)
+        self.assertIn("未付尾款: 10800", text)
+
 
 
 class TestToolAndAgent(unittest.TestCase):
@@ -207,7 +206,7 @@ class TestToolAndAgent(unittest.TestCase):
         _install_fakes(self)
         text = pa.run(52136, force_fallback=True)
         self.assertIn("需求單 #52136", text)
-        self.assertIn("總計: 10800", text)
+        self.assertIn("應收合計: 10800", text)
 
     def test_agent_fallback_error(self):
         _install_fakes(self, exc=db.DemandBillingError("boom"))

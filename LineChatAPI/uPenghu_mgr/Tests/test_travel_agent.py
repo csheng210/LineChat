@@ -470,7 +470,7 @@ class TestResolveDmid(unittest.TestCase):
         rows = [{"dmid": 100 + i, "contact": "客{}".format(i),
                  "start": "2027-0{:02d}-01".format(i + 1),
                  "end": "2027-0{:02d}-03".format(i + 1)} for i in range(5)]
-        txt = ta._others_note_text(rows, limit=3)
+        txt = ta._others_note_text(rows, limit=3, today="2026-12-31")
         self.assertIn("#100", txt)
         self.assertIn("還有 2 筆", txt)
         self.assertNotIn("#104", txt)
@@ -480,6 +480,14 @@ class TestResolveDmid(unittest.TestCase):
             [{"dmid": 7, "contact": "客", "start": "0001-01-01", "end": ""}])
         self.assertIn("#7 客", txt)
         self.assertNotIn("0001", txt)
+
+    def test_others_note_future_only(self):
+        # 只列未來未實現: 入住日 < 今天的單不提示
+        rows = [{"dmid": 1, "contact": "A", "start": "2027-06-01", "end": "2027-06-03"},
+                {"dmid": 2, "contact": "B", "start": "2026-12-01", "end": "2026-12-03"}]
+        txt = ta._others_note_text(rows, today="2026-12-31")
+        self.assertIn("#1", txt)
+        self.assertNotIn("#2", txt)
 
 
 class TestNeedDmid(unittest.TestCase):

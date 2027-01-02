@@ -136,10 +136,69 @@ class TestRunDetail(unittest.TestCase):
         self.assertEqual(out["state"], "bill")
         self.assertEqual(out["dmid"], 52726)
         self.assertIn("您的訂單消費明細如下", out["reply"])
+        self.assertIn("您的訂單消費明細如下:\n\n需求單 #52726", out["reply"])
         self.assertIn("需求單 #52726", out["reply"])
         self.assertIn("其他訂單", out["reply"])
         self.assertIn("#52727", out["reply"])
         self.assertEqual(env.calls[0], "藍海天晴:" + UID)
+
+    def test_others_note_future_only(self):
+        # 其他訂單只列未來未實現的單 (入住日 >= 今天)
+        rows = [_row(52726, "2030-06-05", "2030-06-08"),
+                _row(52727, "2030-08-01", "2030-08-03"),
+                _row(52710, "2020-01-01", "2020-01-02")]
+        env = Env(rows)
+        with env.patches():
+            out = dba.run_detail(UID, question="給我消費明細")
+        self.assertEqual(out["state"], "bill")
+        self.assertIn("#52727", out["reply"])
+        self.assertNotIn("#52710", out["reply"])
+
+    def test_date_range_picks_matching_bill(self):
+        # 問句含日期範圍 -> 前置比對命中 #52727 (8/1~8/3), 不再取最近一筆
+        env = Env(ROWS_3)
+        with env.patches():
+            out = dba.run_detail(UID, question="我的8/1-8/3 消費明細")
+        self.assertEqual(out["state"], "bill")
+        self.assertEqual(out["dmid"], 52727)
+        self.assertIn("需求單 #52727", out["reply"])
+
+    def test_date_single_overlap_picks_bill(self):
+        env = Env(ROWS_3)
+        with env.patches():
+            out = dba.run_detail(UID, question="8/2 消費明細")
+        self.assertEqual(out["dmid"], 52727)
+
+    def test_date_cn_format_picks_bill(self):
+        env = Env(ROWS_3)
+        with env.patches():
+            out = dba.run_detail(UID, question="8月1日到8月3日消費明細")
+        self.assertEqual(out["dmid"], 52727)
+
+    def test_date_no_match_falls_back_with_note(self):
+        env = Env(ROWS_3)
+        with env.patches():
+            out = dba.run_detail(UID, question="12/25-12/27 消費明細")
+        self.assertEqual(out["state"], "bill")
+        self.assertEqual(out["dmid"], 52726)  # 降級: 最近未來一筆
+        self.assertIn("找不到 12/25~12/27", out["reply"])
+
+    def test_date_matched_cancelled_shows_status(self):
+        rows = [_row(52726, "2030-06-05", "2030-06-08"),
+                _row(52727, "2030-08-01", "2030-08-03", state="取消")]
+        env = Env(rows)
+        with env.patches():
+            out = dba.run_detail(UID, question="我的8/1-8/3 消費明細")
+        self.assertEqual(out["state"], "bill")
+        self.assertEqual(out["dmid"], 52727)
+        self.assertIn("訂單 #52727", out["reply"])
+        self.assertIn("取消", out["reply"])
+
+    def test_dmid_priority_over_date(self):
+        env = Env(ROWS_3)
+        with env.patches():
+            out = dba.run_detail(UID, question="明細 #52728 8/1-8/3")
+        self.assertEqual(out["dmid"], 52728)
 
     def test_cancelled_selected_manual(self):
         rows = [_row(52726, "2030-06-05", state="移除"),

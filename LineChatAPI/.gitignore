@@ -7,3 +7,7 @@ __pycache__/
 .env.local
 # 但範本檔要保留
 !.env.example
+
+# 消費明細除錯輸出 (含真實旅客個資, 不入库)
+bill_*.json
+bill_*.txt

@@ -1,7 +1,7 @@
 """demand_billing_api.py -- 需求單消費明細查詢 (svc125 Web API, 免 token).
 
 輸入 dmid, 組出該需求單的完整消費明細: 住宿/接送/租車/加購各組小計、
-折價列、總計、已付流水與未付尾款。
+  折價列、應收合計、已付與未付尾款。
 
 資料來源 (皆為 svc125 Web API):
   GET {base}/api/productbk/GetProductBK_ByDMID?dmid=<dmid>
@@ -16,7 +16,8 @@
 金額口徑:
   住宿/接送/加購: 每列 = Price × ConfirmCount
   租車 (PDTypeID=3): 每列 = Price × ConfirmCount × ExtendValue(天數)
-    (mgr 的 PayTotal 對租車只算 Price×台數、不乘天數, 故另留 sys_total 對照欄)
+    (mgr 的 PayTotal 對租車不乘 ExtendValue 天數, 口徑與明細合計不同;
+     一律以明細合計為準, PayTotal 不呈現、不比對)
   PayIn = Σ PayFlow 收入方向金額 (需求單帳號 -> 民宿帳號 = 收入; 反向 = 退款)
 
 CLI:
@@ -165,12 +166,10 @@ def build_billing_summary(dmid: int, *, timeout: float = DEFAULT_TIMEOUT,
             max((_date10(r.get("BKDate")) for r in rows), default="")),
         "state_name": (demand or {}).get("StateName", ""),
         "cr_date": str((demand or {}).get("CRDate") or ""),
-        "pay_total": _int((demand or {}).get("PayTotal")),
-        "pay_in": _int((demand or {}).get("PayIn")),
     }
 
     # 明細分組: (PDTypeID, PDName, PriceName) -> 數量/單價/小計.
-    # 租車小計含天數 (Price × 台數 × ExtendValue); 另記 subtotal_noday 供與 PayTotal 對照.
+    # 租車小計含天數 (Price × 台數 × ExtendValue).
     buckets: dict[tuple, dict] = {}
     for r in rows:
         pt = _int(r.get("PDTypeID"))
@@ -178,11 +177,10 @@ def build_billing_summary(dmid: int, *, timeout: float = DEFAULT_TIMEOUT,
         qty = _int(r.get("ConfirmCount"))
         days = _ev_days(r) if pt in RENTAL_PDTYPES else 1
         b = buckets.setdefault(key, {"qty": 0, "unit": _int(r.get("Price")), "subtotal": 0,
-                                     "subtotal_noday": 0, "lines": 0, "days": days,
+                                     "lines": 0, "days": days,
                                      "prices": {_int(r.get("Price"))}})
         b["qty"] += qty
         b["subtotal"] += _int(r.get("Price")) * qty * days
-        b["subtotal_noday"] += _int(r.get("Price")) * qty
         b["prices"].add(_int(r.get("Price")))
         b["lines"] += 1
 
@@ -192,26 +190,15 @@ def build_billing_summary(dmid: int, *, timeout: float = DEFAULT_TIMEOUT,
             {"name": name, "price_name": price_name, "unit_price": b["unit"],
              "qty": b["qty"], "days": b["days"], "lines": b["lines"],
              "unit_varied": len(b["prices"]) > 1,
-             "subtotal": b["subtotal"], "subtotal_noday": b["subtotal_noday"]})
+             "subtotal": b["subtotal"]})
     summary["groups"] = [
         {"type": gtype, "items": items, "subtotal": sum(i["subtotal"] for i in items)}
         for gtype, items in groups.items()]
 
     total = sum(i["subtotal"] for g in summary["groups"] for i in g["items"])
-    sys_total = sum(i["subtotal_noday"] for g in summary["groups"] for i in g["items"])
     summary["total"] = total            # 含租車天數的應收合計
-    summary["sys_total"] = sys_total    # mgr PayTotal 口徑 (租車不乘天數)
     summary["discount_total"] = sum(i["subtotal"] for g in summary["groups"] for i in g["items"]
                                     if i["subtotal"] < 0)
-    # 與 Demand.PayTotal 交叉比對: sys_total 才是一致的口徑; total 差異來自租車天數
-    mismatch = ""
-    if demand is not None and summary["pay_total"] and sys_total != summary["pay_total"]:
-        mismatch = f"明細合計 (租車不乘天數) {sys_total} 與需求單 PayTotal {summary['pay_total']} 不一致"
-    summary["total_mismatch"] = mismatch
-    if total != sys_total:
-        summary["rental_days_note"] = (
-            f"租車天數已計入: 應收合計 {total}, mgr PayTotal 口徑 {sys_total} "
-            f"(差額 {total - sys_total} 來自租車天數)")
 
     paid, refunded = _paid_amount(flows)
     summary["paid"] = paid
@@ -232,7 +219,7 @@ def build_billing_summary(dmid: int, *, timeout: float = DEFAULT_TIMEOUT,
 def format_report(data: dict, *, mode: str = "detail") -> str:
     """把 build_billing_summary 的 dict 轉成 LINE 友善的純文字消費明細.
 
-    mode="detail" (模式一): 分組小計 + 總計 + 已付 + 尾款/超付 (已實作)。
+    mode="detail" (模式一): 分組小計 + 應收合計 + 已付 + 尾款/超付 (已實作)。
     mode="per_person" (模式二): 每人分攤呈現, 規則見 docs/消費明細人頭分攤規則.md,
     待「小孩真實歲數」資料完善後實作。
     """
@@ -267,6 +254,7 @@ def format_report(data: dict, *, mode: str = "detail") -> str:
         lines.append((stay + guests + state).lstrip(" |"))
 
     for g in data.get("groups", []):
+        lines.append("")
         lines.append(f"--- {g['type']} ---")
         for i in g["items"]:
             pn = f" [{i['price_name']}]" if i["price_name"] else ""
@@ -280,32 +268,31 @@ def format_report(data: dict, *, mode: str = "detail") -> str:
                 lines.append(f"· {i['name']}{pn}: {i['qty']} x {unit} = {i['subtotal']}")
         lines.append(f"小計: {g['subtotal']}")
 
+    lines.append("")
     lines.append("--- 合計 ---")
     disc = data.get("discount_total", 0)
     if disc:
         lines.append(f"含優惠折價: {disc}")
-    lines.append(f"總計: {data.get('total', 0)}")
-    if data.get("rental_days_note"):
-        lines.append(f"({data['rental_days_note']})")
+    lines.append(f"應收合計: {data.get('total', 0)}")
+    pay_line = f"已付: {data.get('paid', 0)}"
+    if data.get("refunded"):
+        pay_line += f" | 退款: -{data['refunded']} | 淨付: {data.get('net_paid', 0)}"
     bal = data.get("balance")
-    if data.get("paid") or data.get("refunded"):
-        pay_line = f"已付: {data.get('paid', 0)}"
-        if data.get("refunded"):
-            pay_line += f" | 退款: -{data['refunded']} | 淨付: {data.get('net_paid', 0)}"
-        if bal is not None:
-            if bal > 0:
-                pay_line += f" | 未付尾款: {bal}"
-            elif bal < 0:
-                pay_line += f" | 超付: {-bal}"
-            else:
-                pay_line += " | 已結清"
-        lines.append(pay_line)
+    if bal is not None:
+        if bal > 0:
+            pay_line += f" | 未付尾款: {bal}"
+        elif bal < 0:
+            pay_line += f" | 超付: {-bal}"
+        else:
+            pay_line += " | 已結清"
+    lines.append(pay_line)
     if data.get("pay_flows"):
+        lines.append("")
+        lines.append("----")
         lines.append("付款紀錄:")
         for f in data["pay_flows"]:
-            lines.append(f"· {f['date']} {f['name']} {f['money']} ({f['from']} -> {f['to']})")
-    if data.get("total_mismatch"):
-        lines.append(f"注意: {data['total_mismatch']}")
+            lines.append("{}: {}".format(f["date"], f["money"]))
+        lines.append("已付總額: {}".format(data.get("net_paid", 0)))
     return "\n".join(lines)
 
 

@@ -54,7 +54,7 @@ recommend 與 catalog 各自獨立節點(2027-01-01 拆分,原本共用 catalog 
 **dmid 前置解析**(run_detail 內, graph 執行前): 外來 dmid > 提問內 #編號 > line_user_id
 反查需求單(借用 `demand_bill_agent` 的 `resolve_demands` + `pick_candidate`,排除取消/作廢,
 取未來最近一筆);狀態1/2 解析後仍無 dmid → 回 `need_dmid_reply` 請客人給訂單編號
-(視同人工, category=manual)。其他需求單以「名稱+日期(不含價)」提示附入背景資料。
+(視同人工, category=manual)。其他需求單以「名稱+日期(不含價)」提示附入背景資料 (只列未來未實現的單: 入住日 >= 今天)。
 
 ## 3. State 定義(TravelState)
 
