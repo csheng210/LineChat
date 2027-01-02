@@ -180,6 +180,7 @@ class RecordSuggestionReplyTests(unittest.TestCase):
             self.assertEqual(fname, FNAME)
             self.assertEqual(payload["content"], "AI 回覆內容")
             self.assertEqual(payload["type"], "text")
+            self.assertEqual(payload["src"], "reply_record")
             producer.send.assert_called_once()
             topic = producer.send.call_args[0][0]
             val = json.loads(producer.send.call_args[1]["value"])

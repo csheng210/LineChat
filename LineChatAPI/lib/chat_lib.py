@@ -248,8 +248,10 @@ def get_chat(file_name: str) -> dict:
 def append_message(file_name: str, payload: dict) -> dict:
     """把一則(我方剛傳送的)訊息附加進 chat_history JSON, 並更新 totalMessages/endDate.
 
-    payload: {content, sender?, date?(YYYY/MM/DD), time?(HH:MM), type?, read?, ...}
+    payload: {content, sender?, date?(YYYY/MM/DD), time?(HH:MM), type?, read?, src?, ...}
     寫回後目錄 mtime 變動, 摘要快取自動失效, 前端重新載入即可見最新訊息。
+    src 有值(如 "reply_record")時寫入該筆訊息; 同步端 merge.mjs 據此對
+    LINE WEB 掃回的訊息做「近時窗」去重(見 merge.mjs REPLY_SRC)。
     """
     path = _chat_path(file_name)
     data = _safe_read(path)
@@ -263,6 +265,7 @@ def append_message(file_name: str, payload: dict) -> dict:
     now = datetime.now()
     date = str(payload.get("date") or now.strftime("%Y/%m/%d"))
     time = str(payload.get("time") or now.strftime("%H:%M"))
+    src = str(payload.get("src") or "").strip()
     msg = {
         "content": content,
         "date": date,
@@ -276,6 +279,8 @@ def append_message(file_name: str, payload: dict) -> dict:
         "image_info": str(payload.get("image_info") or ""),
         "image_local": str(payload.get("image_local") or ""),
     }
+    if src:
+        msg["src"] = src
 
     messages = data.get("messages")
     if not isinstance(messages, list):

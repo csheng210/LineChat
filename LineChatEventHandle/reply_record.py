@@ -6,8 +6,10 @@ r"""reply_record.py - AI 回覆成功送出後, 直接附加進 chat_history 聊
 POST /api/chats/{file}/append, 與網頁手動傳送同一條寫入路徑), 並發布
 events-line-synced, 讓 LineChatWebNet 網頁 5 秒內自動重載。
 
-去重: 下次同步從 LINE WEB 抓回同一則訊息時, LineChatActions/src/merge.mjs 的
-msgKey([date,time,sender,type,content,...]) 相同 -> 自動去重, 不會重複入檔。
+去重: 下次同步從 LINE WEB 抓回同一則訊息時, LineChatActions/src/merge.mjs
+兩層去重: msgKey(時間正規化成分鐘)全等去重 + 「近時窗」去重(附加的訊息帶
+src=reply_record 標記, 內容相同且時間差 <=3 分鐘視為同一則; 附加記時與
+LINE WEB 顯示可能漂移 +-1 分鐘)。
 Flex 卡片按 LINE WEB 的记录方式展平: 依序取 text 節點與按鈕 label, 空格相連,
 換行轉空格(對照 2026-12-31 19:59 的真實記錄: "AI客服回覆 陳建聖b <內文> 聯絡我們")。
 
@@ -172,7 +174,8 @@ def record_suggestion_reply(sug: dict, sent_messages, *, producer=None,
     hhmm = now.strftime("%H:%M")
     ok = 0
     for content in entries:
-        payload = {"content": content, "date": date, "time": hhmm, "type": "text"}
+        payload = {"content": content, "date": date, "time": hhmm, "type": "text",
+                   "src": "reply_record"}
         if append_message(fname, payload, base=base):
             ok += 1
     if ok and producer is not None:

@@ -36,12 +36,20 @@ bubble/carousel 都支援; altText 不計。text 訊息原樣(換行轉空格)�
 
 ## 去重
 
-下次同步從 LINE WEB 抓回同一則訊息時, `LineChatActions/src/merge.mjs` 的
-msgKey([date,time,sender,type,content,sticker_url,image_url,image_local]) 相同
--> 自動去重, 不會重複入檔。
+下次同步從 LINE WEB 抓回同一則訊息時, `LineChatActions/src/merge.mjs` 兩層去重:
 
-**殘餘風險**: 跨分鐘邊界(附加用的時間與 LINE 訊息時間差一秒以上)key 不同 -> 可能
-重複一筆。與現有手動傳送流程相同的取捨, 可接受。
+1. **全等去重**: msgKey = contentKey([date,sender,type,content,sticker_url,
+   image_url,image_local]) + 時間正規化成分鐘(`timeMinutes`); `9:56` 與 `09:56`
+   視為同一則(附加路徑補零、DOM 掃描不補零)。
+2. **近時窗去重**: 附加進檔的訊息由 `/api/chats/{file}/append` 帶 src 標記
+   (AI 回覆 `reply_record`、網頁手動傳送 `web_manual`); 內容相同且時間差
+   <=3 分鐘(`REPLY_DEDUP_WINDOW_MIN`)時, 任一側有標記(src 非空)即跳過
+   後來者——涵蓋附加記時與 LINE WEB 顯示漂移 +-1 分鐘的情況。
+
+無標記的訊息(如客人連送兩則相同文字, DOM 掃回不带 src)不受近時窗影響,
+只走全等去重。
+標記機制前的舊檔殘留重複, 用 `LineChatActions/scripts/dedup_reply_records.mjs`
+一次性清理(規則: src 標記 > read 布林差異 > 補零格式差異, 判無聊則保留)。
 
 ## 記錄範圍(實際送出才記)
 
